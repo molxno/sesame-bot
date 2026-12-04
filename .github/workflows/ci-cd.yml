@@ -1,5 +1,5 @@
 # CI/CD de Sesame (Git Flow)
-#   PR -> develop/main : valida la rama (gitflow) y corre los tests
+#   PR -> develop/main : valida la rama (gitflow), corre los tests y prueba la imagen Docker
 #   push a develop     : tests
 #   push a main        : tests -> imagen v1.<número> en GHCR + Release de GitHub -> despliega en Azure
 #   La misma versión identifica la Release, el tag de git y la imagen que corre en Azure.
@@ -51,6 +51,21 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+
+  image:
+    # Construye la imagen real (sin publicarla) y comprueba que el bot importa dentro de ella.
+    # Los tests corren en el runner; esto valida el Dockerfile y las librerías nativas de audio.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: sesame-bot:pr
+      - run: docker run --rm sesame-bot:pr python -c "import sys, discord, nacl, davey, audioop, yt_dlp, sesame.app; print('OK', sys.version.split()[0], discord.__version__)"
 
   publish:
     needs: test
