@@ -22,3 +22,8 @@ updates:
     target-branch: develop
     schedule:
       interval: weekly
+    ignore:
+      # Saltos de versión de Python (3.13 -> 3.15) se hacen a mano: discord.py y el audio
+      # (davey, audioop-lts) deben soportar la versión nueva. Los parches sí llegan solos.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
