@@ -1,12 +1,12 @@
 import pytest
 
+from sesame.matching import TrackMeta, score
 from sesame.resolver import (
     Kind,
     ResolveError,
     TrackTooLong,
     classify,
     clean_text,
-    match_score,
     parse_spotify_page,
     plan,
     rank_candidates,
@@ -27,6 +27,9 @@ from sesame.resolver import (
         ("https://artist.bandcamp.com/track/song", Kind.BANDCAMP),
         ("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=xyz", Kind.SPOTIFY),
         ("https://open.spotify.com/intl-es/track/4cOdK2wGLETKBW3PvgPWqT", Kind.SPOTIFY),
+        ("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", Kind.SPOTIFY_PLAYLIST),
+        ("https://open.spotify.com/intl-es/playlist/37i9dQZF1DXcBWIGoYBM5M", Kind.SPOTIFY_PLAYLIST),
+        ("https://music.apple.com/us/playlist/salsa/pl.f4d106fed2bd4118b1aa1f2e9d0c23c8", Kind.APPLE_PLAYLIST),
     ],
 )
 def test_classify_allowed(query, kind):
@@ -51,7 +54,8 @@ def test_spotify_query_is_normalized():
         "file:///etc/passwd",
         "ftp://example.com/a.mp3",
         "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
-        "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+        "https://open.spotify.com/album/5ht7ItJgpBH7W6pZ5Qyckl",
+        "https://music.apple.com/us/album/sensual/id123",
         "https://a.b.bandcamp.com/track/x",
         "https://example.com/song.mp3",
     ],
@@ -137,25 +141,25 @@ REAL_RESULTS = [  # "siempre sere tito rojas": oficial con DRM, adelantos de 30 
 ]
 
 
-def test_rank_skips_previews_and_keeps_good_matches_in_order():
-    ranked = [e["url"] for e in rank_candidates("siempre sere tito rojas", REAL_RESULTS, 900)]
-    assert ranked == ["u-oficial-drm", "u-fan"]
+def test_rank_skips_previews_and_prefers_canonical():
+    wanted = TrackMeta(title="Siempre Seré", artist="Tito Rojas", duration=322)
+    ranked = rank_candidates(wanted, REAL_RESULTS, 900, min_score=40)
+    urls = [e["url"] for _, e in ranked]
+    assert urls[0] == "u-oficial-drm"
+    assert "u-preview" not in urls and "u-preview2" not in urls
+    otra = next(e for e in REAL_RESULTS if e and e["url"] == "u-otra")
+    oficial = next(e for e in REAL_RESULTS if e and e["url"] == "u-oficial-drm")
+    assert score(wanted, oficial) > score(wanted, otra)
 
 
 def test_rank_drops_too_long_and_unrelated():
+    wanted = TrackMeta(title="Hace Calor", artist="Plan B", duration=207)
     entries = [
         {"title": "Hace Calor", "uploader": "Plan B", "duration": 7200, "url": "largo"},
         {"title": "Buscando calor", "uploader": "Otro", "duration": 165, "url": "otra"},
         {"title": "Plan B Ft Julio Voltio - Hace Calor", "uploader": "x", "duration": 207, "url": "ok"},
     ]
-    assert [e["url"] for e in rank_candidates("hace calor plan b", entries, 900)] == ["ok"]
-
-
-def test_match_score_penalizes_unwanted_versions():
-    assert match_score("lo siento roberto lugo", "Lo Siento", "Roberto Lugo") == 1.0
-    assert match_score("lo siento roberto lugo", "Lo Siento (karaoke)", "Roberto Lugo") < 1.0
-    assert match_score("lo siento karaoke", "Lo Siento karaoke", "") == 1.0
-    assert match_score("siempre sere", "Siempre Seré", "") == 1.0  # tildes
+    assert [e["url"] for _, e in rank_candidates(wanted, entries, 900, min_score=40)] == ["ok"]
 
 
 def test_search_terms_cleans_youtube_titles():

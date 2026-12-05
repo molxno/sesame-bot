@@ -66,6 +66,13 @@ class Settings:
     idle_leave_seconds: int = 300        # sale si no suena nada en 5 min
     empty_leave_seconds: int = 15        # sale si el canal se queda sin personas
     dave_ready_timeout: float = 6.0
+    # Emparejamiento: por debajo de MATCH_MIN_SCORE (0-100) se descarta el candidato de SoundCloud.
+    match_min_score: float = 55.0
+    max_playlist_tracks: int = 20        # tope de importación; nunca más que el hueco libre de MAX_QUEUE
+    playlist_user_window: int = 120      # 1 playlist / usuario / 2 min
+    playlist_guild_window: int = 60      # 1 playlist / servidor / 1 min
+    spotify_client_id: str = ""
+    spotify_client_secret: str = ""
 
     # Extracción de audio (yt-dlp): hilos acotados
     extract_workers: int = 2
@@ -111,6 +118,12 @@ class Settings:
             max_query_chars=_int("MAX_QUERY_CHARS", 200, minimum=20, maximum=500),
             idle_leave_seconds=_int("IDLE_LEAVE_SECONDS", 300, minimum=30, maximum=3600),
             empty_leave_seconds=_int("EMPTY_LEAVE_SECONDS", 15, minimum=5, maximum=600),
+            match_min_score=_float("MATCH_MIN_SCORE", 55.0, minimum=0.0, maximum=100.0),
+            max_playlist_tracks=_int("MAX_PLAYLIST_TRACKS", 20, minimum=1, maximum=100),
+            playlist_user_window=_int("PLAYLIST_USER_WINDOW", 120, minimum=30, maximum=3600),
+            playlist_guild_window=_int("PLAYLIST_GUILD_WINDOW", 60, minimum=15, maximum=3600),
+            spotify_client_id=os.getenv("SPOTIFY_CLIENT_ID", "").strip(),
+            spotify_client_secret=os.getenv("SPOTIFY_CLIENT_SECRET", "").strip(),
             extract_workers=_int("EXTRACT_WORKERS", 2, minimum=1, maximum=4),
             extract_timeout=_int("EXTRACT_TIMEOUT", 40, minimum=10, maximum=120),
             extract_max_pending=_int("EXTRACT_MAX_PENDING", 6, minimum=1, maximum=30),
