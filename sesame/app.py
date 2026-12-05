@@ -163,7 +163,7 @@ def run() -> None:
 
     load_dotenv()
     settings = Settings.from_env()
-    setup_logging(settings.log_level, settings.log_file, settings.token)
+    setup_logging(settings.log_level, settings.log_file, settings.token, settings.spotify_client_secret)
     if not settings.token:
         raise SystemExit("Falta DISCORD_TOKEN (archivo .env o secret de Azure).")
     SesameBot(settings).run(settings.token, log_handler=None)

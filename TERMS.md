@@ -15,7 +15,7 @@ No puedes usar Sesame para:
 - incumplir las [Condiciones del Servicio de Discord](https://discord.com/terms) o sus [Normas de la Comunidad](https://discord.com/guidelines).
 
 ## 3. Contenido de terceros
-El audio proviene de servicios externos (SoundCloud, YouTube, Bandcamp y búsquedas a partir de enlaces de Spotify). Sesame no aloja ese contenido ni es responsable de él. Cada usuario es responsable de lo que pide reproducir.
+El audio proviene de servicios externos (SoundCloud, YouTube, Bandcamp y búsquedas a partir de metadatos de Spotify, iTunes, Deezer o Apple Music). Sesame no aloja ese contenido ni es responsable de él. Cada usuario es responsable de lo que pide reproducir.
 
 ## 4. Límites y suspensión
 Sesame aplica límites de uso (por ejemplo, número de canciones, duración y frecuencia de comandos). El mantenedor puede retirar el bot de cualquier servidor o bloquear su uso ante abuso, sin previo aviso.

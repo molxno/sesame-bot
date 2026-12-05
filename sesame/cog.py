@@ -14,8 +14,11 @@ from discord.ext import commands
 from . import dave
 from .audio import build_tts_source, tts_text
 from .guards import NotInBotChannel, RateLimited, RateLimiter, SesameCheckFailure
+from .matching import TrackMeta
+from .metadata import MetadataLookup
 from .player import PlayerRegistry, QueueItem, VoiceError
-from .resolver import AudioResolver, ResolveError, ResolvedTrack
+from .playlists import PlaylistError, load_playlist, take_tracks
+from .resolver import AudioResolver, Kind, ResolveError, ResolvedTrack, classify, is_playlist
 
 if TYPE_CHECKING:
     from .app import SesameBot
@@ -60,16 +63,28 @@ class Music(commands.Cog):
         self.bot = bot
         s = bot.settings
         self.settings = s
-        self.registry = PlayerRegistry(bot, s)
-        self.resolver = AudioResolver(s.max_track_seconds, s.max_query_chars)
+        self.metadata = MetadataLookup(
+            client_id=s.spotify_client_id,
+            client_secret=s.spotify_client_secret,
+            min_score=s.match_min_score,
+        )
+        self.resolver = AudioResolver(
+            s.max_track_seconds,
+            s.max_query_chars,
+            match_min_score=s.match_min_score,
+            metadata=self.metadata,
+        )
         # Hilos acotados: nadie puede forzar más trabajo pesado en paralelo que esto.
         self._extract_pool = ThreadPoolExecutor(s.extract_workers, thread_name_prefix="sesame-extract")
         self._tts_pool = ThreadPoolExecutor(s.tts_workers, thread_name_prefix="sesame-tts")
         self._extract_pending = 0
         self._tts_pending = 0
+        self.registry = PlayerRegistry(bot, s, resolve_pending=self._resolve_meta)
         # Límites anti-spam
         self.play_user = RateLimiter(s.play_user_rate, s.play_user_window)
         self.play_guild = RateLimiter(s.play_guild_rate, s.play_guild_window)
+        self.playlist_user = RateLimiter(1, s.playlist_user_window)
+        self.playlist_guild = RateLimiter(1, s.playlist_guild_window)
         self.tts_user = RateLimiter(s.tts_user_rate, s.tts_user_window)
         self.tts_guild = RateLimiter(s.tts_guild_rate, s.tts_guild_window)
 
@@ -79,18 +94,24 @@ class Music(commands.Cog):
         self._tts_pool.shutdown(wait=False, cancel_futures=True)
 
     # ---------- Utilidades ----------
-    async def _resolve(self, query: str) -> ResolvedTrack:
+    async def _in_extract_pool(self, func, *args):
         if self._extract_pending >= self.settings.extract_max_pending:
             raise BusyError()
         self._extract_pending += 1
         try:
             loop = asyncio.get_running_loop()
             return await asyncio.wait_for(
-                loop.run_in_executor(self._extract_pool, self.resolver.resolve, query),
+                loop.run_in_executor(self._extract_pool, func, *args),
                 timeout=self.settings.extract_timeout,
             )
         finally:
             self._extract_pending -= 1
+
+    async def _resolve(self, query: str) -> ResolvedTrack:
+        return await self._in_extract_pool(self.resolver.resolve, query)
+
+    async def _resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
+        return await self._in_extract_pool(self.resolver.resolve_meta, meta)
 
     def _player_if_connected(self, ctx: commands.Context):
         if ctx.guild is None or ctx.guild.voice_client is None:
@@ -98,8 +119,10 @@ class Music(commands.Cog):
         return self.registry.peek(ctx.guild.id)
 
     # ---------- Música ----------
-    @commands.hybrid_command(name="play", description="Reproduce una canción (nombre o enlace)")
-    @app_commands.describe(query="Nombre de la canción o enlace de SoundCloud, YouTube, Spotify o Bandcamp")
+    @commands.hybrid_command(name="play", description="Reproduce una canción o playlist (nombre o enlace)")
+    @app_commands.describe(
+        query="Nombre de la canción o enlace de SoundCloud, YouTube, Spotify, Apple Music o Bandcamp"
+    )
     @commands.guild_only()
     async def play(self, ctx: commands.Context, *, query: str) -> None:
         assert ctx.guild is not None and isinstance(ctx.author, discord.Member)
@@ -107,9 +130,17 @@ class Music(commands.Cog):
             wait = limiter.hit(key)
             if wait:
                 raise RateLimited(wait)
+        try:
+            kind, normalized = classify(query)
+        except ResolveError as exc:
+            await ctx.send(exc.user_message)
+            return
         existing = self.registry.peek(ctx.guild.id)
         if existing is not None and len(existing.queue) >= self.settings.max_queue:
             await ctx.send(f"La cola está llena ({self.settings.max_queue} canciones). Espera a que avance.")
+            return
+        if is_playlist(kind):
+            await self._play_playlist(ctx, kind, normalized)
             return
         try:
             await self.registry.connect(ctx.author, can_override=_is_moderator(ctx.author))
@@ -138,7 +169,59 @@ class Music(commands.Cog):
             await ctx.send(f"La cola está llena ({self.settings.max_queue} canciones).")
             return
         minutes, seconds = divmod(track.duration, 60)
-        await ctx.send(f"En cola: **{_escape(track.title)}** · {minutes}:{seconds:02d} · _{track.source}_")
+        extra = f" ({track.variant})" if track.variant else ""
+        await ctx.send(
+            f"En cola: **{_escape(track.title)}** · {minutes}:{seconds:02d} · {track.source}{extra}"
+        )
+
+    async def _play_playlist(self, ctx: commands.Context, kind: Kind, url: str) -> None:
+        assert ctx.guild is not None and isinstance(ctx.author, discord.Member)
+        for limiter, key in ((self.playlist_user, ctx.author.id), (self.playlist_guild, ctx.guild.id)):
+            wait = limiter.hit(key)
+            if wait:
+                raise RateLimited(wait)
+        try:
+            await self.registry.connect(ctx.author, can_override=_is_moderator(ctx.author))
+        except VoiceError as exc:
+            await ctx.send(exc.user_message)
+            return
+        try:
+            async with ctx.typing():
+                playlist = await self._in_extract_pool(load_playlist, kind, url)
+        except PlaylistError as exc:
+            await ctx.send(exc.user_message)
+            return
+        except BusyError:
+            await ctx.send("Estoy procesando muchas canciones a la vez. Prueba en unos segundos.")
+            return
+        except asyncio.TimeoutError:
+            await ctx.send("Tardé demasiado en leer la playlist. Prueba otra vez.")
+            return
+        except ResolveError as exc:
+            await ctx.send(exc.user_message)
+            return
+
+        if ctx.guild.voice_client is None:
+            return
+        player = self.registry.get(ctx.guild)
+        player.announce_channel_id = ctx.channel.id
+        free = self.settings.max_queue - len(player.queue)
+        selected = take_tracks(
+            playlist.tracks,
+            max_tracks=self.settings.max_playlist_tracks,
+            queue_free=free,
+        )
+        added = 0
+        for meta in selected:
+            if player.enqueue(QueueItem.pending_music(meta)):
+                added += 1
+            else:
+                break
+        total = playlist.total or len(playlist.tracks)
+        if added == 0:
+            await ctx.send("No pude agregar canciones: la cola está llena o la playlist vino vacía.")
+            return
+        await ctx.send(f"Agregué {added} de {total} canciones de **{_escape(playlist.name)}**.")
 
     @commands.hybrid_command(name="skip", aliases=["next", "siguiente"], description="Salta a la siguiente canción")
     @commands.guild_only()
@@ -317,7 +400,7 @@ class Music(commands.Cog):
         embed.add_field(
             name="Música",
             value=(
-                f"`{p}play <canción o enlace>` — SoundCloud, YouTube, Spotify o Bandcamp\n"
+                f"`{p}play <canción, enlace o playlist>` — SoundCloud, YouTube, Spotify, Apple Music o Bandcamp\n"
                 f"`{p}skip` / `{p}next` — siguiente de la cola\n"
                 f"`{p}stop` — para todo y vacía la cola\n"
                 f"`{p}queue` · `{p}nowplaying` · `{p}volume <0-100>`\n"

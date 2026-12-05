@@ -7,10 +7,9 @@ Seguridad:
 - El stream final debe ser http(s); FFmpeg además limita los protocolos (ver audio.py).
 - Se rechazan directos (sin duración) y pistas más largas que el máximo configurado.
 
-Diseño: cada consulta genera un plan ordenado de intentos (estrategias); se prueba uno
-tras otro hasta que alguno devuelve audio válido. En SoundCloud se piden varios resultados,
-se descartan adelantos de 30 s, se ordenan por parecido con lo pedido y se prueban hasta
-encontrar uno sin DRM.
+Diseño: se obtienen metadatos canónicos (Spotify / iTunes / Deezer), se busca en SoundCloud
+"artista título", se puntúa con matching.score y se prueban los mejores candidatos (sin
+adelantos ni DRM). YouTube queda como último recurso.
 """
 
 from __future__ import annotations
@@ -20,17 +19,24 @@ import html
 import json
 import logging
 import re
-import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
-from urllib.request import Request, urlopen
+
+from .matching import TrackMeta, detect_variant, score
+from .net import fetch as http_fetch
 
 log = logging.getLogger("sesame.resolver")
 
 YOUTUBE_HOSTS = frozenset({"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"})
 SPOTIFY_HOSTS = frozenset({"open.spotify.com"})
 SOUNDCLOUD_HOSTS = frozenset({"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com", "on.soundcloud.com"})
-_SPOTIFY_TRACK = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/[A-Za-z0-9]{10,40}/?$")
+APPLE_HOSTS = frozenset({"music.apple.com"})
+_SPOTIFY_TRACK = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?track/([A-Za-z0-9]{10,40})/?$")
+_SPOTIFY_PLAYLIST = re.compile(r"^/(?:intl-[a-z]{2}(?:-[a-z]{2})?/)?playlist/([A-Za-z0-9]{10,40})/?$")
+_APPLE_PLAYLIST = re.compile(
+    r"^/([a-z]{2}(?:-[a-z]{2})?)/playlist/([^/]+)/(pl\.[A-Za-z0-9._-]+)/?$",
+    re.IGNORECASE,
+)
 _WHITESPACE = re.compile(r"\s+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -39,6 +45,8 @@ class Kind(enum.Enum):
     TEXT = "texto"
     YOUTUBE = "YouTube"
     SPOTIFY = "Spotify"
+    SPOTIFY_PLAYLIST = "Spotify playlist"
+    APPLE_PLAYLIST = "Apple Music"
     SOUNDCLOUD = "SoundCloud"
     BANDCAMP = "Bandcamp"
 
@@ -60,7 +68,7 @@ class TrackTooLong(ResolveError):
 @dataclass(frozen=True)
 class Attempt:
     source: str           # etiqueta visible: SoundCloud, YouTube...
-    target: str           # URL directa o texto a buscar
+    target: str           # URL directa o texto de búsqueda
     search: bool = False  # True: `target` es texto de búsqueda
 
 
@@ -71,6 +79,8 @@ class ResolvedTrack:
     source: str
     duration: int
     headers: dict[str, str] = field(default_factory=dict)
+    variant: str | None = None
+    match_score: float | None = None
 
 
 def clean_text(text: str, limit: int) -> str:
@@ -80,6 +90,16 @@ def clean_text(text: str, limit: int) -> str:
 
 def _host_ok(host: str, allowed: frozenset[str]) -> bool:
     return host in allowed
+
+
+def spotify_track_id(path: str) -> str | None:
+    match = _SPOTIFY_TRACK.match(path)
+    return match.group(1) if match else None
+
+
+def spotify_playlist_id(path: str) -> str | None:
+    match = _SPOTIFY_PLAYLIST.match(path)
+    return match.group(1) if match else None
 
 
 def classify(query: str) -> tuple[Kind, str]:
@@ -103,14 +123,30 @@ def classify(query: str) -> tuple[Kind, str]:
     if _host_ok(host, YOUTUBE_HOSTS):
         return Kind.YOUTUBE, query
     if _host_ok(host, SPOTIFY_HOSTS):
-        if not _SPOTIFY_TRACK.match(parts.path):
-            raise ResolveError("De Spotify solo acepto enlaces de **canciones** (no álbumes ni playlists).")
-        return Kind.SPOTIFY, f"https://open.spotify.com{parts.path}"
+        track_id = spotify_track_id(parts.path)
+        if track_id:
+            return Kind.SPOTIFY, f"https://open.spotify.com/track/{track_id}"
+        playlist_id = spotify_playlist_id(parts.path)
+        if playlist_id:
+            return Kind.SPOTIFY_PLAYLIST, f"https://open.spotify.com/playlist/{playlist_id}"
+        raise ResolveError("De Spotify acepto enlaces de **canciones** y **playlists** (no álbumes).")
     if _host_ok(host, SOUNDCLOUD_HOSTS):
         return Kind.SOUNDCLOUD, query
+    if _host_ok(host, APPLE_HOSTS):
+        match = _APPLE_PLAYLIST.match(parts.path)
+        if match:
+            country, slug, playlist_id = match.group(1).lower(), match.group(2), match.group(3)
+            return Kind.APPLE_PLAYLIST, f"https://music.apple.com/{country}/playlist/{slug}/{playlist_id}"
+        raise ResolveError("De Apple Music acepto enlaces de **playlists**.")
     if host.endswith(".bandcamp.com") and host.count(".") == 2:
         return Kind.BANDCAMP, query
-    raise ResolveError("Solo acepto enlaces de SoundCloud, YouTube, Spotify o Bandcamp, o el nombre de la canción.")
+    raise ResolveError(
+        "Solo acepto enlaces de SoundCloud, YouTube, Spotify, Apple Music o Bandcamp, o el nombre de la canción."
+    )
+
+
+def is_playlist(kind: Kind) -> bool:
+    return kind in (Kind.SPOTIFY_PLAYLIST, Kind.APPLE_PLAYLIST)
 
 
 def plan(kind: Kind, query: str, link_title: str | None) -> list[Attempt]:
@@ -127,6 +163,8 @@ def plan(kind: Kind, query: str, link_title: str | None) -> list[Attempt]:
         if not link_title:
             return []
         return [Attempt("SoundCloud", link_title, search=True), Attempt("YouTube", link_title, search=True)]
+    if kind in (Kind.SPOTIFY_PLAYLIST, Kind.APPLE_PLAYLIST):
+        return []
     return [Attempt(kind.value, query)]
 
 
@@ -136,22 +174,7 @@ _NOISE = re.compile(
     r"\((?:[^)]*)\)|\[(?:[^\]]*)\]|\b(?:official|oficial|video|videoclip|lyrics?|letra|audio|hd|hq|4k)\b",
     re.IGNORECASE,
 )
-_STOPWORDS = frozenset({"de", "la", "el", "los", "las", "y", "a", "en", "the", "of", "and", "ft", "feat", "con"})
-_UNWANTED = frozenset(
-    {"cover", "karaoke", "instrumental", "remix", "live", "vivo", "intro", "slowed", "sped", "8d", "pista",
-     "nightcore", "reverb", "acapella", "mashup", "edit", "tutorial", "mix"}
-)
 PREVIEW_SECONDS = 31  # SoundCloud entrega adelantos de 30 s de canciones de pago
-
-
-def normalize(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(c for c in text if not unicodedata.combining(c))
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
-def tokens(text: str) -> set[str]:
-    return {t for t in normalize(text).split() if t not in _STOPWORDS}
 
 
 def search_terms(title: str) -> str:
@@ -159,33 +182,25 @@ def search_terms(title: str) -> str:
     return clean_text(_NOISE.sub(" ", title).replace(" - ", " "), 150)
 
 
-def match_score(query: str, title: str, uploader: str = "") -> float:
-    """Qué tanto se parece un resultado a lo pedido (0..1, con penalización por versiones raras)."""
-    wanted = tokens(query)
-    if not wanted:
-        return 0.0
-    found = tokens(f"{title} {uploader}")
-    score = len(wanted & found) / len(wanted)
-    extras = (found & _UNWANTED) - wanted
-    return score - 0.15 * len(extras)
-
-
-def rank_candidates(query: str, entries: list[dict], max_seconds: int) -> list[dict]:
-    """Quita adelantos, demasiado largos y sin URL; ordena por parecido (empate: orden de SoundCloud)."""
-    usable = []
+def rank_candidates(
+    wanted: TrackMeta,
+    entries: list[dict],
+    max_seconds: int,
+    min_score: float,
+) -> list[tuple[float, dict]]:
+    """Quita adelantos, demasiado largos y sin URL; ordena por matching.score."""
+    usable: list[tuple[float, int, dict]] = []
     for index, entry in enumerate(entries):
-        if not entry or not entry.get("url"):
+        if not entry or not (entry.get("url") or entry.get("webpage_url")):
             continue
         duration = entry.get("duration")
         if duration is not None and (duration <= PREVIEW_SECONDS or duration > max_seconds):
             continue
-        score = match_score(query, str(entry.get("title") or ""), str(entry.get("uploader") or ""))
-        usable.append((score, index, entry))
+        points = score(wanted, entry)
+        if points >= min_score:
+            usable.append((points, index, entry))
     usable.sort(key=lambda item: (-item[0], item[1]))
-    return [entry for score, _, entry in usable if score >= MIN_MATCH]
-
-
-MIN_MATCH = 0.6  # al menos ~2/3 de las palabras pedidas
+    return [(points, entry) for points, _, entry in usable]
 
 
 def validate_info(info: dict | None, source: str, max_seconds: int) -> ResolvedTrack:
@@ -217,9 +232,7 @@ def validate_info(info: dict | None, source: str, max_seconds: int) -> ResolvedT
 
 
 def _http_get(url: str, *, timeout: float, limit: int) -> str:
-    req = Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept-Language": "en"})
-    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - solo URLs de la allowlist
-        return resp.read(limit).decode("utf-8", errors="replace")
+    return http_fetch(url, timeout=timeout, limit=limit, retries=1).decode("utf-8", errors="replace")
 
 
 def parse_spotify_page(page: str) -> str | None:
@@ -276,30 +289,97 @@ class AudioResolver:
     SEARCH_RESULTS = 10   # resultados que se piden a SoundCloud (búsqueda ligera, sin streams)
     MAX_TRIES = 4         # candidatos que se intentan abrir como máximo
 
-    def __init__(self, max_track_seconds: int, max_query_chars: int) -> None:
+    def __init__(
+        self,
+        max_track_seconds: int,
+        max_query_chars: int,
+        *,
+        match_min_score: float = 55.0,
+        metadata=None,
+    ) -> None:
         self.max_track_seconds = max_track_seconds
         self.max_query_chars = max_query_chars
+        self.match_min_score = match_min_score
+        self.metadata = metadata
 
     def resolve(self, raw_query: str) -> ResolvedTrack:
         query = clean_text(raw_query, self.max_query_chars)
         if not query:
             raise ResolveError("Escribe el nombre de una canción o un enlace.")
         kind, query = classify(query)
-        title = fetch_link_title(kind, query) if kind in (Kind.YOUTUBE, Kind.SPOTIFY) else None
-        attempts = plan(kind, query, title)
-        if not attempts:
-            raise ResolveError("No pude leer el nombre de esa canción.")
+        if is_playlist(kind):
+            raise ResolveError("Esa playlist se importa con !play; no la trato como una sola canción.")
+        if kind in (Kind.SOUNDCLOUD, Kind.BANDCAMP):
+            return self._try(Attempt(kind.value, query))
+        meta = self._canonical(kind, query)
+        if kind is Kind.YOUTUBE:
+            return self._with_youtube_url(meta, query)
+        return self.resolve_meta(meta)
 
+    def resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
+        """Busca audio a partir de metadatos ya conocidos (p. ej. una pista de playlist)."""
         too_long: TrackTooLong | None = None
-        for attempt in attempts:
-            try:
-                track = self._try(attempt)
-                log.info("Audio encontrado en %s: %s (%ss)", attempt.source, track.title, track.duration)
-                return track
-            except TrackTooLong as exc:
-                too_long = exc
-            except Exception as exc:  # una fuente caída no debe tumbar las demás
-                log.info("Fuente %s falló: %s", attempt.source, str(exc)[:200])
+        try:
+            return self._soundcloud(meta)
+        except TrackTooLong as exc:
+            too_long = exc
+        except Exception as exc:
+            log.info("Fuente SoundCloud falló: %s", str(exc)[:200])
+        try:
+            return self._annotate(
+                self._try(Attempt("YouTube", meta.search_query(), search=True)),
+                meta,
+            )
+        except TrackTooLong as exc:
+            too_long = exc
+        except Exception as exc:
+            log.info("Fuente YouTube falló: %s", str(exc)[:200])
+        if too_long is not None:
+            raise too_long
+        raise ResolveError(
+            "No encontré una versión reproducible. Prueba con *canción + artista* o con un enlace de SoundCloud."
+        )
+
+    def soundcloud_candidates(self, meta: TrackMeta) -> list[tuple[float, dict]]:
+        """Candidatos puntuados (sin abrir streams). Para scripts de diagnóstico."""
+        query = meta.search_query()
+        found = self._extract(f"scsearch{self.SEARCH_RESULTS}:{query}", flat=True) or {}
+        return rank_candidates(meta, list(found.get("entries") or []), self.max_track_seconds, min_score=0.0)
+
+    def _canonical(self, kind: Kind, query: str) -> TrackMeta:
+        lookup = self.metadata
+        if kind is Kind.SPOTIFY:
+            track_id = spotify_track_id(urlsplit(query).path)
+            if lookup is not None and track_id:
+                found = lookup.by_spotify_id(track_id)
+                if found is not None:
+                    return found
+            title = fetch_link_title(kind, query)
+            text = title or query
+            if lookup is not None:
+                return lookup.search(text) or TrackMeta.from_query(text)
+            return TrackMeta.from_query(text)
+        text = query
+        if kind is Kind.YOUTUBE:
+            text = fetch_link_title(kind, query) or query
+        if lookup is not None:
+            return lookup.search(text) or TrackMeta.from_query(text)
+        return TrackMeta.from_query(text)
+
+    def _with_youtube_url(self, meta: TrackMeta, url: str) -> ResolvedTrack:
+        too_long: TrackTooLong | None = None
+        try:
+            return self._soundcloud(meta)
+        except TrackTooLong as exc:
+            too_long = exc
+        except Exception as exc:
+            log.info("Fuente SoundCloud falló: %s", str(exc)[:200])
+        try:
+            return self._annotate(self._try(Attempt("YouTube", url)), meta)
+        except TrackTooLong:
+            raise
+        except Exception as exc:
+            log.info("Fuente YouTube falló: %s", str(exc)[:200])
         if too_long is not None:
             raise too_long
         raise ResolveError(
@@ -308,25 +388,32 @@ class AudioResolver:
 
     def _try(self, attempt: Attempt) -> ResolvedTrack:
         if attempt.search and attempt.source == "SoundCloud":
-            return self._soundcloud(attempt.target)
+            return self._soundcloud(TrackMeta.from_query(attempt.target))
         target = f"ytsearch1:{attempt.target}" if attempt.search else attempt.target
         return validate_info(self._extract(target), attempt.source, self.max_track_seconds)
 
-    def _soundcloud(self, query: str) -> ResolvedTrack:
+    def _soundcloud(self, meta: TrackMeta) -> ResolvedTrack:
+        query = meta.search_query()
         found = self._extract(f"scsearch{self.SEARCH_RESULTS}:{query}", flat=True) or {}
-        candidates = rank_candidates(query, list(found.get("entries") or []), self.max_track_seconds)
-        if not candidates:
+        ranked = rank_candidates(meta, list(found.get("entries") or []), self.max_track_seconds, self.match_min_score)
+        if not ranked:
             raise ResolveError("sin coincidencias en SoundCloud")
         last_error: Exception | None = None
-        for entry in candidates[: self.MAX_TRIES]:
+        for points, entry in ranked[: self.MAX_TRIES]:
+            url = entry.get("url") or entry.get("webpage_url")
             try:  # las subidas oficiales suelen tener DRM: se prueba la siguiente
-                return validate_info(self._extract(entry["url"]), "SoundCloud", self.max_track_seconds)
+                track = validate_info(self._extract(url), "SoundCloud", self.max_track_seconds)
+                return replace(track, variant=detect_variant(meta, entry, points), match_score=points)
             except TrackTooLong:
                 raise
             except Exception as exc:
                 last_error = exc
                 log.debug("Candidato descartado (%s): %s", entry.get("title"), str(exc)[:120])
         raise ResolveError(f"ningún candidato reproducible: {last_error}")
+
+    def _annotate(self, track: ResolvedTrack, meta: TrackMeta) -> ResolvedTrack:
+        points = score(meta, {"title": track.title, "uploader": "", "duration": track.duration})
+        return replace(track, variant=detect_variant(meta, {"title": track.title}, points), match_score=points)
 
     @staticmethod
     def _extract(target: str, *, flat: bool = False) -> dict | None:

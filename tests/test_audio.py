@@ -53,3 +53,13 @@ def test_redacts_token_shape():
     record = logging.LogRecord("x", logging.INFO, __file__, 1, f"token={token}", (), None)
     RedactSecrets().filter(record)
     assert token not in record.getMessage()
+
+
+def test_redacts_spotify_client_secret():
+    import logging
+
+    secret = "spotify-test-secret-value"
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, f"auth={secret}", (), None)
+    RedactSecrets(secret).filter(record)
+    assert secret not in record.getMessage()
+    assert "[REDACTED]" in record.getMessage()

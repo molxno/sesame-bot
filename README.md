@@ -23,7 +23,7 @@
 
 Sesame es un bot **público y open source**. Cualquier persona puede añadirlo a su servidor. No hace falta instalar nada: pulsa **Invitar a Sesame**, elige el servidor y usa `/play` o `!help`.
 
-- Reproduce audio: busca por nombre en SoundCloud (descarta adelantos de 30 s y versiones con DRM, elige la que más se parece) y, si falla, YouTube o acepta enlaces de SoundCloud, YouTube, Spotify (canciones) y Bandcamp.
+- Reproduce audio: identifica la canción (Spotify / iTunes / Deezer), busca en SoundCloud la versión más fiel (descarta adelantos de 30 s y DRM), y si no hay un buen match pasa a YouTube. Acepta enlaces de SoundCloud, YouTube, Spotify (canciones y playlists), Apple Music (playlists) y Bandcamp.
 - Lee el chat en voz alta (`!tts_on`) y **atenúa** la canción mientras habla.
 - Cola, volumen, skip y auto-salida si el canal se queda vacío.
 - Comandos con `!` y con `/`.
@@ -38,7 +38,7 @@ Quien invite necesita permiso de **Gestionar servidor**. Intents en el portal: M
 | Comando | Qué hace |
 | --- | --- |
 | `!help` / `/help` | Lista todos los comandos |
-| `!play <canción o enlace>` / `/play` | Encola y reproduce |
+| `!play <canción, enlace o playlist>` / `/play` | Encola y reproduce |
 | `!skip` / `/skip` (`!next`, `!siguiente`) | Siguiente de la cola |
 | `!stop` / `/stop` | Para todo y vacía la cola |
 | `!queue` / `/queue` | Qué suena y qué sigue |
@@ -67,7 +67,7 @@ O con Docker: `docker build -t sesame-bot . && docker run --env-file .env sesame
 
 ## Seguridad y control de costos
 
-- **Enlaces en lista blanca**: solo SoundCloud, YouTube, Spotify (canciones) y Bandcamp. Cualquier otra URL se rechaza antes de tocar la red (evita SSRF hacia `localhost` o los metadatos de Azure). FFmpeg solo puede abrir protocolos de red.
+- **Enlaces en lista blanca**: solo SoundCloud, YouTube, Spotify (canciones y playlists), Apple Music (playlists) y Bandcamp. Cualquier otra URL se rechaza antes de tocar la red (evita SSRF hacia `localhost` o los metadatos de Azure). FFmpeg solo puede abrir protocolos de red.
 - **Sin menciones**: el bot nunca hace `@everyone` ni menciona a nadie, aunque el título de una canción lo intente.
 - **Anti-spam**: límites por usuario y por servidor para comandos, `play` y TTS; los avisos de "vas muy rápido" también están limitados para que el bot no se use para hacer spam.
 - **Trabajo pesado acotado**: búsquedas y TTS corren en grupos de hilos fijos con timeout; si se llenan, el bot responde "ocupado".
@@ -95,7 +95,21 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Estructura: `sesame/config.py` (límites), `resolver.py` (fuentes y lista blanca), `audio.py` (FFmpeg, TTS, mezclador), `player.py` (cola por servidor), `cog.py` (comandos), `guards.py` (anti-spam), `dave.py` (cifrado de voz), `app.py` (bot).
+Cómo busca una canción: pide metadatos canónicos (título, artista, duración) a la Web API de Spotify si hay `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET`; si no hay clave, la API falla (401/403/429) o no hay buen resultado, usa iTunes y luego Deezer (gratis, sin clave). Con eso busca en SoundCloud `artista título`, puntúa con [rapidfuzz](https://github.com/rapidfuzz/rapidfuzz) (título, artista, duración ±8 s, penaliza cover/remix/karaoke si no lo pediste) y prueba los mejores. Por debajo de `MATCH_MIN_SCORE` (default **55**, rango 0–100) pasa a YouTube. Si la versión no parece la original, el mensaje de cola añade `(cover/remix)`.
+
+Playlists de Spotify o Apple Music: lee el listado de la página pública (embed de Spotify; HTML/JSON-LD de Apple Music), **no** descarga el audio de golpe. Encola como máximo `MAX_PLAYLIST_TRACKS` (default **20**, sin pasar del hueco libre de `MAX_QUEUE`) y resuelve cada pista cuando le toca sonar (precarga como mucho la siguiente). 1 importación por usuario cada 2 min y por servidor cada 1 min.
+
+Variables nuevas (todas opcionales; valores reales solo en `.env` o en Azure, nunca en git):
+
+| Variable | Default | Qué hace |
+| --- | --- | --- |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | vacío | Client credentials de una app de Spotify. Sin ellas se usa iTunes/Deezer. |
+| `MATCH_MIN_SCORE` | `55` | Puntaje mínimo 0–100 para aceptar un candidato de SoundCloud. |
+| `MAX_PLAYLIST_TRACKS` | `20` | Tope de canciones importadas de una playlist. |
+
+Estructura: `sesame/config.py` (límites), `matching.py` (normalización y puntaje), `metadata.py` (Spotify/iTunes/Deezer), `playlists.py` (parsers), `resolver.py` (fuentes y lista blanca), `audio.py` (FFmpeg, TTS, mezclador), `player.py` (cola por servidor, resolución perezosa), `cog.py` (comandos), `guards.py` (anti-spam), `dave.py` (cifrado de voz), `app.py` (bot).
+
+Para probar una búsqueda real a mano: `python scripts/try_search.py "siempre sere tito rojas"`.
 
 ## Aviso
 

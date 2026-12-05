@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import discord
@@ -14,20 +14,51 @@ import discord
 from . import dave
 from .audio import MixerSource, StreamSource, TtsQueue, tone_source
 from .config import Settings
-from .resolver import ResolvedTrack
+from .matching import TrackMeta
+from .resolver import ResolveError, ResolvedTrack
 
 log = logging.getLogger("sesame.player")
 
 
-@dataclass(frozen=True)
+def _escape(text: str) -> str:
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+
+
+@dataclass
 class QueueItem:
     title: str
     kind: str                                   # music | test
-    open: Callable[[], discord.AudioSource]     # crea la fuente justo antes de sonar
+    open: Callable[[], discord.AudioSource] | None = None
+    pending: TrackMeta | None = None            # si está, el audio se resuelve al sonar
+    duration: int | None = None
+    source: str = ""
+    variant: str | None = None
+    _task: asyncio.Task[Any] | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def needs_resolve(self) -> bool:
+        return self.open is None and self.pending is not None
+
+    def attach(self, track: ResolvedTrack, settings: Settings) -> None:
+        self.title = track.title
+        self.duration = track.duration
+        self.source = track.source
+        self.variant = track.variant
+        self.open = lambda: StreamSource(track, settings.max_track_seconds)
+        self.pending = None
 
     @classmethod
     def music(cls, track: ResolvedTrack, settings: Settings) -> "QueueItem":
-        return cls(track.title, "music", lambda: StreamSource(track, settings.max_track_seconds))
+        item = cls(track.title, "music", lambda: StreamSource(track, settings.max_track_seconds))
+        item.duration = track.duration
+        item.source = track.source
+        item.variant = track.variant
+        return item
+
+    @classmethod
+    def pending_music(cls, meta: TrackMeta) -> "QueueItem":
+        title = f"{meta.artist} — {meta.title}".strip(" —") if meta.artist else meta.title
+        return cls(title=title or "Canción", kind="music", pending=meta, duration=meta.duration)
 
     @classmethod
     def tone(cls) -> "QueueItem":
@@ -53,6 +84,7 @@ class GuildPlayer:
         guild: discord.Guild,
         settings: Settings,
         on_idle: Callable[[discord.Guild], None],
+        resolve_pending: Callable[[TrackMeta], Coroutine[Any, Any, ResolvedTrack]] | None = None,
     ) -> None:
         self.guild = guild
         self.settings = settings
@@ -64,6 +96,7 @@ class GuildPlayer:
         self._mixer: MixerSource | None = None
         self._wakeup = asyncio.Event()
         self._on_idle = on_idle
+        self._resolve_pending = resolve_pending
         self._task = asyncio.create_task(self._run(), name=f"sesame-player-{guild.id}")
 
     # --- API usada por los comandos ---
@@ -89,6 +122,9 @@ class GuildPlayer:
         return percent
 
     def clear(self) -> None:
+        for item in self.queue:
+            if item._task is not None and not item._task.done():
+                item._task.cancel()
         self.queue.clear()
         self.tts.clear()
         if self._mixer is not None:
@@ -147,13 +183,18 @@ class GuildPlayer:
         item = self.queue.popleft() if self.queue else None
         music: discord.AudioSource | None = None
         if item is not None:
+            if item.needs_resolve and not await self._resolve_item(item):
+                return
             self.now_playing = item
+            self._schedule_preload()
             try:
+                if item.open is None:
+                    raise RuntimeError("sin fuente de audio")
                 music = item.open()
             except Exception:
                 log.exception("No pude abrir la fuente de audio")
                 self.now_playing = None
-                await self._announce(f"No pude reproducir **{discord.utils.escape_markdown(item.title)}**.")
+                await self._announce(f"No pude reproducir **{_escape(item.title)}**.")
                 return
 
         mixer = MixerSource(music, self.tts, self.settings.tts_duck)
@@ -186,15 +227,71 @@ class GuildPlayer:
             problem = music.failed()
             if problem:
                 log.warning("ffmpeg: %s", problem)
-                await self._announce(f"No pude reproducir **{discord.utils.escape_markdown(item.title)}**.")
+                await self._announce(f"No pude reproducir **{_escape(item.title)}**.")
+
+    async def _resolve_item(self, item: QueueItem) -> bool:
+        if item.open is not None:
+            return True
+        task = item._task
+        if task is not None and not task.done():
+            try:
+                await task
+            except Exception:
+                pass
+            if item.open is not None:
+                return True
+        if self._resolve_pending is None or item.pending is None:
+            await self._announce(f"No encontré **{_escape(item.title)}**. Sigo con la siguiente.")
+            return False
+        try:
+            track = await self._resolve_pending(item.pending)
+            item.attach(track, self.settings)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            detail = exc.user_message if isinstance(exc, ResolveError) else str(exc)[:120]
+            log.info("No se resolvió %s: %s", item.title, detail)
+            await self._announce(f"No encontré **{_escape(item.title)}**. Sigo con la siguiente.")
+            return False
+
+    def _schedule_preload(self) -> None:
+        if not self.queue:
+            return
+        nxt = self.queue[0]
+        if not nxt.needs_resolve or self._resolve_pending is None or nxt.pending is None:
+            return
+        if nxt._task is not None and not nxt._task.done():
+            return
+
+        async def _run() -> None:
+            try:
+                if nxt.pending is None or self._resolve_pending is None:
+                    return
+                track = await self._resolve_pending(nxt.pending)
+                if nxt.needs_resolve:
+                    nxt.attach(track, self.settings)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.info("Precarga falló para %s", nxt.title)
+
+        nxt._task = asyncio.create_task(_run(), name=f"sesame-preload-{self.guild.id}")
 
 
 class PlayerRegistry:
     """Fábrica y dueño de los reproductores; único sitio que conecta y desconecta la voz."""
 
-    def __init__(self, client: discord.Client, settings: Settings) -> None:
+    def __init__(
+        self,
+        client: discord.Client,
+        settings: Settings,
+        *,
+        resolve_pending: Callable[[TrackMeta], Coroutine[Any, Any, ResolvedTrack]] | None = None,
+    ) -> None:
         self.client = client
         self.settings = settings
+        self._resolve_pending = resolve_pending
         self._players: dict[int, GuildPlayer] = {}
         self._tts_channels: dict[int, int] = {}
         self._empty_timers: dict[int, asyncio.Task[None]] = {}
@@ -205,7 +302,9 @@ class PlayerRegistry:
     def get(self, guild: discord.Guild) -> GuildPlayer:
         player = self._players.get(guild.id)
         if player is None:
-            player = GuildPlayer(guild, self.settings, on_idle=self._release_soon)
+            player = GuildPlayer(
+                guild, self.settings, on_idle=self._release_soon, resolve_pending=self._resolve_pending
+            )
             self._players[guild.id] = player
         return player
 
