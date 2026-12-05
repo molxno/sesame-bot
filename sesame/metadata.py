@@ -16,12 +16,13 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from .matching import TrackMeta, score
+from .matching import TrackMeta, query_coverage, score
 from .net import DEFAULT_LIMIT, DEFAULT_TIMEOUT, NetError, fetch as default_fetch
 
 log = logging.getLogger("sesame.metadata")
 
 CACHE_TTL = 6 * 3600
+MIN_QUERY_COVERAGE = 0.75  # el resultado debe contener ~todas las palabras pedidas (incluido el artista)
 CACHE_MAX = 500
 SPOTIFY_SEARCH = "https://api.spotify.com/v1/search"
 SPOTIFY_TRACK = "https://api.spotify.com/v1/tracks/{id}"
@@ -160,14 +161,23 @@ class MetadataLookup:
         return meta
 
     def _pick(self, wanted: TrackMeta, options: list[TrackMeta]) -> TrackMeta | None:
+        """Mejor opción que cubra lo que escribió el usuario; si ninguna lo cubre, None (se usa su texto)."""
         if not options:
             return None
-        ranked = sorted(options, key=lambda m: score(wanted, _candidate(m.title, m.artist, m.duration)), reverse=True)
-        best = ranked[0]
-        best_score = score(wanted, _candidate(best.title, best.artist, best.duration))
-        if best_score < min(40.0, self.min_score):
+        asked = wanted.query or wanted.title
+        ranked: list[tuple[float, float, int, TrackMeta]] = []
+        for index, meta in enumerate(options):
+            coverage = query_coverage(asked, meta.title, meta.artist)
+            if coverage < MIN_QUERY_COVERAGE:
+                continue
+            points = score(wanted, _candidate(meta.title, meta.artist, meta.duration))
+            if points < min(40.0, self.min_score):
+                continue
+            ranked.append((coverage, points, -index, meta))
+        if not ranked:
             return None
-        return best
+        ranked.sort(key=lambda item: item[:3], reverse=True)
+        return ranked[0][3]
 
     def _itunes(self, query: str, wanted: TrackMeta) -> TrackMeta | None:
         url = (
