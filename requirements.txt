@@ -4,4 +4,5 @@ gTTS>=2.5.4,<3
 # yt-dlp sin tope: los sitios cambian a menudo y conviene la última versión.
 yt-dlp
 python-dotenv>=1.2.4,<2
+rapidfuzz>=3.9,<4
 audioop-lts; python_version >= "3.13"
