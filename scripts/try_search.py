@@ -42,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
         settings.max_query_chars,
         match_min_score=settings.match_min_score,
         metadata=lookup,
+        official_only=settings.official_only,
+        official_min_score=settings.official_min_score,
+        duration_tolerance=settings.duration_tolerance,
     )
     print(f"Umbral MATCH_MIN_SCORE={settings.match_min_score}")
     print("Candidatos SoundCloud:")

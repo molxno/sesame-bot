@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
-from .matching import TrackMeta, detect_variant, score
+from .matching import TrackMeta, detect_variant, score, is_faithful
 from .net import fetch as http_fetch
 
 log = logging.getLogger("sesame.resolver")
@@ -296,11 +296,17 @@ class AudioResolver:
         *,
         match_min_score: float = 55.0,
         metadata=None,
+        official_only: bool = False,
+        official_min_score: float = 70.0,
+        duration_tolerance: int = 10,
     ) -> None:
         self.max_track_seconds = max_track_seconds
         self.max_query_chars = max_query_chars
         self.match_min_score = match_min_score
         self.metadata = metadata
+        self.official_only = official_only
+        self.official_min_score = official_min_score
+        self.duration_tolerance = duration_tolerance
 
     def resolve(self, raw_query: str) -> ResolvedTrack:
         query = clean_text(raw_query, self.max_query_chars)
@@ -327,8 +333,8 @@ class AudioResolver:
             except Exception as exc:
                 log.info("Fuente SoundCloud falló (%s): %s", candidate_meta.search_query(), str(exc)[:200])
         try:
-            return self._annotate(
-                self._try(Attempt("YouTube", meta.search_query(), search=True)),
+            return self._checked(
+                self._annotate(self._try(Attempt("YouTube", meta.search_query(), search=True)), meta),
                 meta,
             )
         except TrackTooLong as exc:
@@ -337,9 +343,29 @@ class AudioResolver:
             log.info("Fuente YouTube falló: %s", str(exc)[:200])
         if too_long is not None:
             raise too_long
-        raise ResolveError(
+        raise self._not_found(meta)
+
+    def _not_found(self, meta: TrackMeta) -> ResolveError:
+        if self.official_only and meta.source not in ("", "query"):
+            name = f"{meta.artist} — {meta.title}" if meta.artist else meta.title
+            return ResolveError(
+                f"No encontré la versión oficial de **{clean_text(name, 120)}** en una fuente reproducible."
+            )
+        return ResolveError(
             "No encontré una versión reproducible. Prueba con *canción + artista* o con un enlace de SoundCloud."
         )
+
+    def _checked(self, track: ResolvedTrack, meta: TrackMeta) -> ResolvedTrack:
+        """En modo oficial, descarta resultados de búsqueda que no sean la versión original."""
+        if not self.official_only:
+            return track
+        candidate = {"title": track.title, "uploader": "", "duration": track.duration}
+        if not is_faithful(
+            meta, candidate, track.match_score if track.match_score is not None else 100.0,
+            min_score=0.0, duration_tolerance=self.duration_tolerance,
+        ):
+            raise ResolveError(f"versión no oficial descartada: {track.title}")
+        return track
 
     @staticmethod
     def _soundcloud_plan(meta: TrackMeta) -> list[TrackMeta]:
@@ -347,7 +373,7 @@ class AudioResolver:
         plan = [meta]
         raw = (meta.query or "").strip()
         if raw and meta.source not in ("", "query") and raw.lower() != meta.search_query().lower():
-            plan.append(TrackMeta.from_query(raw))
+            plan.append(TrackMeta(title=raw, duration=meta.duration, query=raw, source="query"))
         return plan
 
     def soundcloud_candidates(self, meta: TrackMeta) -> list[tuple[float, dict]]:
@@ -406,6 +432,15 @@ class AudioResolver:
         query = meta.search_query()
         found = self._extract(f"scsearch{self.SEARCH_RESULTS}:{query}", flat=True) or {}
         ranked = rank_candidates(meta, list(found.get("entries") or []), self.max_track_seconds, self.match_min_score)
+        if self.official_only:
+            ranked = [
+                (points, entry)
+                for points, entry in ranked
+                if is_faithful(
+                    meta, entry, points,
+                    min_score=self.official_min_score, duration_tolerance=self.duration_tolerance,
+                )
+            ]
         if not ranked:
             raise ResolveError("sin coincidencias en SoundCloud")
         last_error: Exception | None = None

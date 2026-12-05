@@ -97,7 +97,7 @@ python -m pytest -q
 
 Cómo busca una canción: pide metadatos canónicos (título, artista, duración) a la Web API de Spotify si hay `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET`; si no hay clave, la API falla (401/403/429) o no hay buen resultado, usa iTunes y luego Deezer (gratis, sin clave). Con eso busca en SoundCloud `artista título`, puntúa con [rapidfuzz](https://github.com/rapidfuzz/rapidfuzz) (título, artista, duración ±8 s, penaliza cover/remix/karaoke si no lo pediste) y prueba los mejores. Por debajo de `MATCH_MIN_SCORE` (default **55**, rango 0–100) pasa a YouTube. Si la versión no parece la original, el mensaje de cola añade `(cover/remix)`.
 
-Playlists de Spotify o Apple Music: lee el listado de la página pública (embed de Spotify; HTML/JSON-LD de Apple Music), **no** descarga el audio de golpe. Encola como máximo `MAX_PLAYLIST_TRACKS` (default **20**, sin pasar del hueco libre de `MAX_QUEUE`) y resuelve cada pista cuando le toca sonar (precarga como mucho la siguiente). 1 importación por usuario cada 2 min y por servidor cada 1 min.
+Playlists de Spotify o Apple Music: lee el listado de la página pública (embed de Spotify; HTML/JSON-LD de Apple Music), **no** descarga el audio de golpe. Encola hasta `MAX_PLAYLIST_TRACKS` (default **200**, sin pasar del hueco libre de `MAX_QUEUE`, también 200: en cola solo hay metadatos) y resuelve cada pista cuando le toca sonar (precarga como mucho la siguiente). 1 importación por usuario cada 2 min y por servidor cada 1 min.
 
 Variables nuevas (todas opcionales; valores reales solo en `.env` o en Azure, nunca en git):
 
@@ -105,7 +105,10 @@ Variables nuevas (todas opcionales; valores reales solo en `.env` o en Azure, nu
 | --- | --- | --- |
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | vacío | Client credentials de una app de Spotify. Sin ellas se usa iTunes/Deezer. |
 | `MATCH_MIN_SCORE` | `55` | Puntaje mínimo 0–100 para aceptar un candidato de SoundCloud. |
-| `MAX_PLAYLIST_TRACKS` | `20` | Tope de canciones importadas de una playlist. |
+| `MAX_PLAYLIST_TRACKS` | `200` | Tope de canciones importadas de una playlist. |
+| `OFFICIAL_ONLY` | `true` | Solo versiones fieles: sin mix/remix/cover/intro/en vivo (salvo que lo pidas) y con la duración oficial ± `DURATION_TOLERANCE`. Si no hay, avisa y salta en vez de poner otra cosa. |
+| `OFFICIAL_MIN_SCORE` | `70` | Parecido mínimo título/artista en modo oficial (0–100). |
+| `DURATION_TOLERANCE` | `10` | Segundos de diferencia aceptados frente a la duración oficial. |
 
 Estructura: `sesame/config.py` (límites), `matching.py` (normalización y puntaje), `metadata.py` (Spotify/iTunes/Deezer), `playlists.py` (parsers), `resolver.py` (fuentes y lista blanca), `audio.py` (FFmpeg, TTS, mezclador), `player.py` (cola por servidor, resolución perezosa), `cog.py` (comandos), `guards.py` (anti-spam), `dave.py` (cifrado de voz), `app.py` (bot).
 

@@ -73,6 +73,9 @@ class Music(commands.Cog):
             s.max_query_chars,
             match_min_score=s.match_min_score,
             metadata=self.metadata,
+            official_only=s.official_only,
+            official_min_score=s.official_min_score,
+            duration_tolerance=s.duration_tolerance,
         )
         # Hilos acotados: nadie puede forzar más trabajo pesado en paralelo que esto.
         self._extract_pool = ThreadPoolExecutor(s.extract_workers, thread_name_prefix="sesame-extract")
