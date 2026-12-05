@@ -94,6 +94,30 @@ def detect_variant(wanted: TrackMeta, candidate: dict, match_score: float, origi
     return None
 
 
+_STOPWORDS = frozenset({"de", "la", "el", "los", "las", "y", "a", "en", "the", "of", "and"})
+COVERAGE_TOKEN_RATIO = 85
+
+
+def query_coverage(query: str, title: str, artist: str = "") -> float:
+    """Fracción (0..1) de las palabras pedidas que aparecen en título + artista del resultado.
+
+    A diferencia de token_set_ratio (que da 100 si el título está contenido en la consulta),
+    esto exige que TODO lo que escribió el usuario esté: "hace calor plan b" no acepta
+    "Hace Calor" de otro artista.
+    """
+    wanted = [t for t in normalize(query).split() if t not in _STOPWORDS]
+    if not wanted:
+        return 0.0
+    have = normalize(f"{title} {artist}").split()
+    if not have:
+        return 0.0
+    hits = 0
+    for token in wanted:
+        if token in have or any(fuzz.ratio(token, h) >= COVERAGE_TOKEN_RATIO for h in have if len(h) > 2):
+            hits += 1
+    return hits / len(wanted)
+
+
 def _duration_adjust(wanted: int | None, candidate: float | int | None) -> float:
     if not wanted or not candidate:
         return 0.0

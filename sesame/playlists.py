@@ -23,6 +23,9 @@ _NEXT_DATA = re.compile(
     r'<script[^>]*id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>',
     re.IGNORECASE | re.DOTALL,
 )
+_APPLE_SERVER_DATA = re.compile(
+    r'<script[^>]*id=["\']serialized-server-data["\'][^>]*>(.*?)</script>', re.IGNORECASE | re.DOTALL
+)
 _ANY_JSON_SCRIPT = re.compile(r"<script[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
 _OG_TITLE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']*)["\']', re.IGNORECASE)
 _OG_TITLE_REV = re.compile(r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+property=["\']og:title["\']', re.IGNORECASE)
@@ -222,6 +225,39 @@ def parse_spotify_embed(html: str) -> Playlist:
         ) from None
 
 
+def _artist_index(obj: object, index: dict[str, str]) -> None:
+    """Título normalizado -> artista, desde cualquier objeto con title/name + artistName."""
+    if isinstance(obj, dict):
+        title = obj.get("title") or obj.get("name")
+        artist = obj.get("artistName")
+        if isinstance(title, str) and isinstance(artist, str) and title and artist:
+            index.setdefault(clean_text(title, 100).lower(), clean_text(artist, 80))
+        for value in obj.values():
+            if isinstance(value, (dict, list)):
+                _artist_index(value, index)
+    elif isinstance(obj, list):
+        for item in obj:
+            _artist_index(item, index)
+
+
+def _fill_apple_artists(html: str, tracks: list[TrackMeta]) -> list[TrackMeta]:
+    """El JSON-LD de Apple no trae artistas; están en el JSON 'serialized-server-data'."""
+    if all(t.artist for t in tracks):
+        return tracks
+    index: dict[str, str] = {}
+    for match in _APPLE_SERVER_DATA.finditer(html):
+        try:
+            _artist_index(json.loads(match.group(1)), index)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+    if not index:
+        return tracks
+    return [
+        t if t.artist else TrackMeta(t.title, index.get(t.title.lower(), ""), t.duration, t.query, t.source)
+        for t in tracks
+    ]
+
+
 def parse_apple_playlist(html: str) -> Playlist:
     """Lista título/artista/duración desde JSON-LD o JSON embebido de music.apple.com."""
     try:
@@ -235,6 +271,7 @@ def parse_apple_playlist(html: str) -> Playlist:
             raise PlaylistError(
                 "No pude leer esa playlist de Apple Music. ¿Es pública? Si Apple cambió su página, inténtalo más tarde."
             )
+        tracks = _fill_apple_artists(html, tracks)
         return Playlist(name=name or "playlist", tracks=tracks, total=len(tracks))
     except PlaylistError:
         raise

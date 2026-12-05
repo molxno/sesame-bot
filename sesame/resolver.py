@@ -319,12 +319,13 @@ class AudioResolver:
     def resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
         """Busca audio a partir de metadatos ya conocidos (p. ej. una pista de playlist)."""
         too_long: TrackTooLong | None = None
-        try:
-            return self._soundcloud(meta)
-        except TrackTooLong as exc:
-            too_long = exc
-        except Exception as exc:
-            log.info("Fuente SoundCloud falló: %s", str(exc)[:200])
+        for candidate_meta in self._soundcloud_plan(meta):
+            try:
+                return self._soundcloud(candidate_meta)
+            except TrackTooLong as exc:
+                too_long = exc
+            except Exception as exc:
+                log.info("Fuente SoundCloud falló (%s): %s", candidate_meta.search_query(), str(exc)[:200])
         try:
             return self._annotate(
                 self._try(Attempt("YouTube", meta.search_query(), search=True)),
@@ -339,6 +340,15 @@ class AudioResolver:
         raise ResolveError(
             "No encontré una versión reproducible. Prueba con *canción + artista* o con un enlace de SoundCloud."
         )
+
+    @staticmethod
+    def _soundcloud_plan(meta: TrackMeta) -> list[TrackMeta]:
+        """Primero con metadatos canónicos; si no hay versión reproducible, con el texto original."""
+        plan = [meta]
+        raw = (meta.query or "").strip()
+        if raw and meta.source not in ("", "query") and raw.lower() != meta.search_query().lower():
+            plan.append(TrackMeta.from_query(raw))
+        return plan
 
     def soundcloud_candidates(self, meta: TrackMeta) -> list[tuple[float, dict]]:
         """Candidatos puntuados (sin abrir streams). Para scripts de diagnóstico."""
