@@ -20,6 +20,16 @@ VARIANT_MARKERS = (
     "sped up",
     "nightcore",
     "instrumental",
+    "mix",
+    "rmx",
+    "intro",
+    "edit",
+    "bootleg",
+    "mashup",
+    "acapella",
+    "reverb",
+    "tribute",
+    "version",
 )
 
 _PARENS = re.compile(r"\([^)]*\)|\[[^\]]*\]")
@@ -78,11 +88,45 @@ def _phrase_in(haystack: str, phrase: str) -> bool:
     return f" {normalize(phrase)} " in f" {haystack} "
 
 
+def _normalize_all(text: str) -> str:
+    """Como normalize() pero SIN quitar paréntesis: '(mix zafra)' o '[Intro DJ]' delatan versiones."""
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    text = _NON_ALNUM.sub(" ", text)
+    return _SPACES.sub(" ", text).strip()
+
+
 def variant_markers(text: str) -> frozenset[str]:
-    normalized = normalize(text)
+    normalized = _normalize_all(text)
     if not normalized:
         return frozenset()
     return frozenset(marker for marker in VARIANT_MARKERS if _phrase_in(normalized, marker))
+
+
+def is_faithful(
+    wanted: TrackMeta,
+    candidate: dict,
+    match_score: float,
+    *,
+    min_score: float,
+    duration_tolerance: int,
+) -> bool:
+    """¿Es (muy probablemente) la versión original?
+
+    - Sin palabras de versión alternativa (mix, remix, cover, intro, en vivo...) que el usuario no pidió.
+    - Puntaje de título/artista suficiente.
+    - Si conocemos la duración oficial: el candidato debe durar lo mismo (± tolerancia).
+    """
+    if match_score < min_score:
+        return False
+    blob = f"{candidate.get('title') or ''} {candidate.get('uploader') or candidate.get('channel') or ''}"
+    if variant_markers(blob) - variant_markers(wanted.asked_text()):
+        return False
+    if wanted.duration:
+        got = candidate.get("duration")
+        if not got or abs(int(got) - int(wanted.duration)) > duration_tolerance:
+            return False
+    return True
 
 
 def detect_variant(wanted: TrackMeta, candidate: dict, match_score: float, original_cutoff: float = 70.0) -> str | None:
