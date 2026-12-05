@@ -60,7 +60,7 @@ class Settings:
 
     # Voz y cola
     max_voice_guilds: int = 3            # servidores reproduciendo a la vez
-    max_queue: int = 20
+    max_queue: int = 200                 # canciones en cola (solo metadatos: no cuesta CPU)
     max_track_seconds: int = 900         # 15 min
     max_query_chars: int = 200
     idle_leave_seconds: int = 300        # sale si no suena nada en 5 min
@@ -68,7 +68,11 @@ class Settings:
     dave_ready_timeout: float = 6.0
     # Emparejamiento: por debajo de MATCH_MIN_SCORE (0-100) se descarta el candidato de SoundCloud.
     match_min_score: float = 55.0
-    max_playlist_tracks: int = 20        # tope de importación; nunca más que el hueco libre de MAX_QUEUE
+    max_playlist_tracks: int = 200       # tope de importación; nunca más que el hueco libre de MAX_QUEUE
+    # Modo oficial: solo reproduce versiones fieles (sin mix/cover/intro y con la duración oficial).
+    official_only: bool = True
+    official_min_score: float = 70.0
+    duration_tolerance: int = 10         # segundos de diferencia aceptados frente a la duración oficial
     playlist_user_window: int = 120      # 1 playlist / usuario / 2 min
     playlist_guild_window: int = 60      # 1 playlist / servidor / 1 min
     spotify_client_id: str = ""
@@ -113,13 +117,16 @@ class Settings:
             allowed_guild_ids=_ids("ALLOWED_GUILD_IDS"),
             show_invite=_bool("SHOW_INVITE", True),
             max_voice_guilds=_int("MAX_VOICE_GUILDS", 3, minimum=1, maximum=20),
-            max_queue=_int("MAX_QUEUE", 20, minimum=1, maximum=100),
+            max_queue=_int("MAX_QUEUE", 200, minimum=1, maximum=500),
             max_track_seconds=_int("MAX_TRACK_SECONDS", 900, minimum=30, maximum=3 * 3600),
             max_query_chars=_int("MAX_QUERY_CHARS", 200, minimum=20, maximum=500),
             idle_leave_seconds=_int("IDLE_LEAVE_SECONDS", 300, minimum=30, maximum=3600),
             empty_leave_seconds=_int("EMPTY_LEAVE_SECONDS", 15, minimum=5, maximum=600),
             match_min_score=_float("MATCH_MIN_SCORE", 55.0, minimum=0.0, maximum=100.0),
-            max_playlist_tracks=_int("MAX_PLAYLIST_TRACKS", 20, minimum=1, maximum=100),
+            max_playlist_tracks=_int("MAX_PLAYLIST_TRACKS", 200, minimum=1, maximum=500),
+            official_only=_bool("OFFICIAL_ONLY", True),
+            official_min_score=_float("OFFICIAL_MIN_SCORE", 70.0, minimum=0.0, maximum=100.0),
+            duration_tolerance=_int("DURATION_TOLERANCE", 10, minimum=2, maximum=60),
             playlist_user_window=_int("PLAYLIST_USER_WINDOW", 120, minimum=30, maximum=3600),
             playlist_guild_window=_int("PLAYLIST_GUILD_WINDOW", 60, minimum=15, maximum=3600),
             spotify_client_id=os.getenv("SPOTIFY_CLIENT_ID", "").strip(),
