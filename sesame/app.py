@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 import discord
@@ -163,7 +164,16 @@ def run() -> None:
 
     load_dotenv()
     settings = Settings.from_env()
-    setup_logging(settings.log_level, settings.log_file, settings.token, settings.spotify_client_secret)
+    raw_proxy = os.getenv("YT_PROXY", "").strip()
+    setup_logging(
+        settings.log_level,
+        settings.log_file,
+        settings.token,
+        settings.spotify_client_secret,
+        settings.yt_cookies,
+        settings.yt_proxy,
+        raw_proxy,
+    )
     if not settings.token:
         raise SystemExit("Falta DISCORD_TOKEN (archivo .env o secret de Azure).")
     SesameBot(settings).run(settings.token, log_handler=None)

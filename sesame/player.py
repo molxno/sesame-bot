@@ -44,12 +44,14 @@ class QueueItem:
         self.duration = track.duration
         self.source = track.source
         self.variant = track.variant
-        self.open = lambda: StreamSource(track, settings.max_track_seconds)
+        proxy = settings.yt_proxy or None
+        self.open = lambda: StreamSource(track, settings.max_track_seconds, proxy=proxy)
         self.pending = None
 
     @classmethod
     def music(cls, track: ResolvedTrack, settings: Settings) -> "QueueItem":
-        item = cls(track.title, "music", lambda: StreamSource(track, settings.max_track_seconds))
+        proxy = settings.yt_proxy or None
+        item = cls(track.title, "music", lambda: StreamSource(track, settings.max_track_seconds, proxy=proxy))
         item.duration = track.duration
         item.source = track.source
         item.variant = track.variant
@@ -97,6 +99,7 @@ class GuildPlayer:
         self._wakeup = asyncio.Event()
         self._on_idle = on_idle
         self._resolve_pending = resolve_pending
+        self._breaker_announced = False
         self._task = asyncio.create_task(self._run(), name=f"sesame-player-{guild.id}")
 
     # --- API usada por los comandos ---
@@ -246,12 +249,25 @@ class GuildPlayer:
         try:
             track = await self._resolve_pending(item.pending)
             item.attach(track, self.settings)
+            self._breaker_announced = False
             return True
         except asyncio.CancelledError:
             raise
+        except ResolveError as exc:
+            log.info("No se resolvió %s: %s", item.title, exc.user_message)
+            if exc.user_message.startswith("YouTube está limitando"):
+                if not self._breaker_announced:
+                    self._breaker_announced = True
+                    await self._announce(exc.user_message)
+                return False
+            self._breaker_announced = False
+            text = exc.user_message.strip()
+            if "Sigo con la siguiente" not in text:
+                text = f"{text} Sigo con la siguiente."
+            await self._announce(text)
+            return False
         except Exception as exc:
-            detail = exc.user_message if isinstance(exc, ResolveError) else str(exc)[:120]
-            log.info("No se resolvió %s: %s", item.title, detail)
+            log.info("No se resolvió %s: %s", item.title, str(exc)[:120])
             await self._announce(f"No encontré **{_escape(item.title)}**. Sigo con la siguiente.")
             return False
 

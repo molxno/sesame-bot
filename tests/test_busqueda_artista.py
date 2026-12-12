@@ -58,20 +58,25 @@ def test_metadata_without_artist_still_works():
     assert found is not None and found.duration == 229
 
 
-def test_resolver_retries_soundcloud_with_user_text():
-    resolver = AudioResolver(900, 200)
+def test_youtube_query_uses_only_official_metadata():
+    meta = TrackMeta(
+        "Amar No Se Puede Apurar",
+        "Tito Rojas",
+        270,
+        query="amar no se puede apurar tito rojas dj mix",
+        source="itunes",
+    )
+    assert meta.search_query() == "Tito Rojas - Amar No Se Puede Apurar"
+    resolver = AudioResolver(900, 200, official_only=True)
     tried = []
 
-    def fake_soundcloud(meta):
-        tried.append(meta.search_query())
-        if meta.source == "query":
-            return ResolvedTrack(title="Amar No Se Puede Apurar", stream_url="https://x", source="SoundCloud", duration=270)
-        raise ResolveError("sin coincidencias en SoundCloud")
+    def fake_search(wanted, query):
+        tried.append(query)
+        return ResolvedTrack(title="Amar No Se Puede Apurar", stream_url="https://x", source="YouTube", duration=270)
 
-    resolver._soundcloud = fake_soundcloud
-    meta = TrackMeta("Amar No Se Puede Apurar", "Tito Rojas", 270, query="amar no se puede apurar tito rojas", source="itunes")
-    assert resolver.resolve_meta(meta).title == "Amar No Se Puede Apurar"
-    assert tried == ["Tito Rojas Amar No Se Puede Apurar", "amar no se puede apurar tito rojas"]
+    resolver._search_youtube = fake_search
+    assert resolver.resolve_meta(meta).source == "YouTube"
+    assert tried == ["Tito Rojas - Amar No Se Puede Apurar"]
 
 
 def test_apple_playlist_fills_artists_from_server_data():

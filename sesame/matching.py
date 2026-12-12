@@ -30,6 +30,28 @@ VARIANT_MARKERS = (
     "reverb",
     "tribute",
     "version",
+    "compilation",
+    "compilado",
+    "1 hour",
+    "1 hora",
+    "una hora",
+    "dj set",
+    "bass boosted",
+    "sped",
+)
+
+# El usuario puede pedir estas versiones. "mix", "dj" o "edit" no: no forman parte de la canción.
+EXPLICIT_VERSIONS = (
+    "remix",
+    "cover",
+    "karaoke",
+    "live",
+    "en vivo",
+    "8d",
+    "slowed",
+    "sped up",
+    "nightcore",
+    "instrumental",
 )
 
 _PARENS = re.compile(r"\([^)]*\)|\[[^\]]*\]")
@@ -48,6 +70,10 @@ DURATION_FAR_PENALTY = 35.0
 VARIANT_PENALTY = 20.0
 DURATION_CLOSE_SECONDS = 8
 DURATION_FAR_SECONDS = 30
+TOPIC_BONUS = 18.0
+VEVO_BONUS = 12.0
+OFFICIAL_TITLE_BONUS = 8.0
+VERIFIED_BONUS = 6.0
 
 
 @dataclass(frozen=True)
@@ -59,10 +85,12 @@ class TrackMeta:
     duration: int | None = None
     query: str = ""
     source: str = ""
+    isrc: str = ""
+    audio_url: str = ""  # video de YouTube ya elegido (playlist); no se vuelve a buscar
 
     def search_query(self) -> str:
-        parts = " ".join(p for p in (self.artist, self.title) if p).strip()
-        return parts or self.query or self.title
+        """Consulta de YouTube: artista principal y título oficial, sin palabras de más."""
+        return youtube_query(self)
 
     def asked_text(self) -> str:
         return " ".join(p for p in (self.query, self.title, self.artist) if p)
@@ -103,6 +131,80 @@ def variant_markers(text: str) -> frozenset[str]:
     return frozenset(marker for marker in VARIANT_MARKERS if _phrase_in(normalized, marker))
 
 
+def allowed_variant_markers(wanted: TrackMeta) -> frozenset[str]:
+    """Marcadores que sí puede tener el audio: los del título oficial y la versión que se pidió."""
+    official = variant_markers(f"{wanted.title} {wanted.artist}")
+    asked = variant_markers(wanted.query)
+    explicit = frozenset(marker for marker in EXPLICIT_VERSIONS if marker in asked)
+    return official | explicit
+
+
+_REMASTER = re.compile(
+    r"(?i)\s*(?:"
+    r"[\(\[][^)\]]*\b(?:remaster(?:ed)?|deluxe(?:\s+edition)?|anniversary|album\s+version)\b[^)\]]*[\)\]]"
+    r"|-\s*(?:19|20)\d{2}\s+remaster(?:ed)?"
+    r")"
+)
+_YEAR_PAREN = re.compile(r"(?i)\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]")
+_FEAT_PAREN = re.compile(r"(?i)\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\s+([^)\]]+?)\s*[\)\]]")
+_USER_JUNK = re.compile(
+    r"\b(?:dj|mix|lyrics?|letra|official|oficial|audio|video|videoclip|hd|hq|4k)\b",
+    re.IGNORECASE,
+)
+
+
+def _squash(text: str) -> str:
+    return _SPACES.sub(" ", text).strip()
+
+
+def primary_artist(artist: str) -> str:
+    """Primer artista del listado oficial (Spotify separa con comas; el resto suele ir en el título)."""
+    return artist.split(",")[0].strip()
+
+
+def _feat_covered(name: str, artist: str) -> bool:
+    wanted = normalize(name)
+    have = normalize(artist)
+    return bool(wanted) and wanted in have
+
+
+def clean_official_title(title: str, artist: str) -> str:
+    """Quita remaster/año. Deja feat. solo si ese artista no está ya en el listado oficial."""
+    cleaned = _REMASTER.sub(" ", title)
+    cleaned = _YEAR_PAREN.sub(" ", cleaned)
+
+    def _feat(match: re.Match[str]) -> str:
+        names = [part.strip() for part in re.split(r",|&|/|\sy\s", match.group(1)) if part.strip()]
+        missing = [name for name in names if not _feat_covered(name, artist)]
+        if not missing:
+            return " "
+        return " " + " ".join(f"feat. {name}" for name in missing) + " "
+
+    cleaned = _FEAT_PAREN.sub(_feat, cleaned)
+    return _squash(cleaned)
+
+
+def clean_user_search(text: str) -> str:
+    """Texto del usuario cuando no hay metadatos: fuera DJ/mix/etc., se queda la versión pedida."""
+    return _squash(_USER_JUNK.sub(" ", text))
+
+
+def youtube_query(meta: TrackMeta) -> str:
+    """`<artista principal> - <título oficial>`. Sin palabras del usuario que no sean la canción."""
+    official = meta.source not in ("", "query") and bool(meta.artist or (meta.title and meta.title != meta.query))
+    if official:
+        artist = primary_artist(meta.artist)
+        title = clean_official_title(meta.title, meta.artist)
+        base = f"{artist} - {title}" if artist and title else (title or artist)
+    else:
+        base = clean_user_search(meta.query or meta.title)
+    already = variant_markers(f"{meta.title} {meta.artist} {base}")
+    extra = [marker for marker in EXPLICIT_VERSIONS if marker in variant_markers(meta.query) and marker not in already]
+    if extra:
+        base = f"{base} {' '.join(extra)}"
+    return _squash(base)[:180]
+
+
 def is_faithful(
     wanted: TrackMeta,
     candidate: dict,
@@ -120,7 +222,7 @@ def is_faithful(
     if match_score < min_score:
         return False
     blob = f"{candidate.get('title') or ''} {candidate.get('uploader') or candidate.get('channel') or ''}"
-    if variant_markers(blob) - variant_markers(wanted.asked_text()):
+    if variant_markers(blob) - allowed_variant_markers(wanted):
         return False
     if wanted.duration:
         got = candidate.get("duration")
@@ -197,5 +299,24 @@ def score(wanted: TrackMeta, candidate: dict) -> float:
     extra = variant_markers(f"{title} {uploader}") - variant_markers(wanted.asked_text())
     if extra:
         combined -= VARIANT_PENALTY * min(len(extra), 2)
+    combined += official_channel_bonus(candidate)
 
     return max(0.0, min(100.0, combined))
+
+
+def official_channel_bonus(candidate: dict) -> float:
+    """Prioriza el canal Topic, VEVO/verificado y el audio o video oficial."""
+    title = str(candidate.get("title") or "")
+    uploader = str(candidate.get("uploader") or candidate.get("channel") or "")
+    bonus = 0.0
+    low_up = uploader.lower().strip()
+    if low_up.endswith("- topic"):
+        bonus += TOPIC_BONUS
+    if "vevo" in low_up:
+        bonus += VEVO_BONUS
+    low_title = title.lower()
+    if any(phrase in low_title for phrase in ("official audio", "audio oficial", "official video", "video oficial")):
+        bonus += OFFICIAL_TITLE_BONUS
+    if candidate.get("channel_is_verified") or candidate.get("verified"):
+        bonus += VERIFIED_BONUS
+    return bonus

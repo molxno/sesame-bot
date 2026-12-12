@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .matching import TrackMeta
 from .net import NetError, fetch as default_fetch
-from .resolver import Kind, ResolveError, clean_text, spotify_playlist_id
+from .resolver import Kind, ResolveError, clean_text, spotify_playlist_id, _VIDEO_ID
 
 log = logging.getLogger("sesame.playlists")
 
@@ -282,24 +282,99 @@ def parse_apple_playlist(html: str) -> Playlist:
         ) from None
 
 
+def tracks_from_youtube_flat(info: dict, *, limit: int) -> list[TrackMeta]:
+    """Entradas de extract_flat: título y URL, sin abrir el stream de cada video."""
+    tracks: list[TrackMeta] = []
+    seen: set[str] = set()
+    for entry in info.get("entries") or []:
+        if not isinstance(entry, dict) or len(tracks) >= limit:
+            continue
+        video_id = str(entry.get("id") or "")
+        url = entry.get("url") or entry.get("webpage_url") or ""
+        if not (isinstance(url, str) and url.startswith(("https://", "http://"))):
+            if _VIDEO_ID.fullmatch(video_id):
+                url = f"https://www.youtube.com/watch?v={video_id}"
+            elif isinstance(url, str) and _VIDEO_ID.fullmatch(url):
+                video_id = url
+                url = f"https://www.youtube.com/watch?v={video_id}"
+            else:
+                continue
+        if url in seen:
+            continue
+        seen.add(url)
+        title = clean_text(str(entry.get("title") or "Sin título"), 100) or "Sin título"
+        channel = clean_text(str(entry.get("uploader") or entry.get("channel") or ""), 80)
+        if channel.lower().endswith("- topic"):
+            channel = channel[: -len("- topic")].strip(" -")
+        duration = entry.get("duration")
+        try:
+            seconds = int(duration) if duration else None
+        except (TypeError, ValueError):
+            seconds = None
+        if seconds is not None and seconds <= 0:
+            seconds = None
+        tracks.append(
+            TrackMeta(title=title, artist=channel, duration=seconds, source="youtube", audio_url=url)
+        )
+    return tracks
+
+
+def parse_youtube_playlist(info: dict, *, limit: int) -> Playlist:
+    tracks = tracks_from_youtube_flat(info, limit=limit)
+    if not tracks:
+        raise PlaylistError("No pude leer esa playlist de YouTube. ¿Es pública?")
+    name = clean_text(str(info.get("title") or info.get("playlist_title") or "playlist"), 120) or "playlist"
+    try:
+        total = int(info.get("playlist_count") or len(tracks))
+    except (TypeError, ValueError):
+        total = len(tracks)
+    return Playlist(name=name, tracks=tracks, total=max(total, len(tracks)))
+
+
 def take_tracks(tracks: list[TrackMeta], *, max_tracks: int, queue_free: int) -> list[TrackMeta]:
     n = max(0, min(max_tracks, queue_free, len(tracks)))
     return tracks[:n]
 
 
-def load_playlist(kind: Kind, url: str, *, fetch: Callable[..., bytes] = default_fetch) -> Playlist:
+def _spotify_embed(playlist_id: str, fetch: Callable[..., bytes]) -> Playlist:
+    embed = f"https://open.spotify.com/embed/playlist/{playlist_id}"
+    html = fetch(embed, timeout=8.0, limit=PLAYLIST_PAGE_LIMIT, retries=1).decode("utf-8", errors="replace")
+    return parse_spotify_embed(html)
+
+
+def load_playlist(
+    kind: Kind,
+    url: str,
+    *,
+    fetch: Callable[..., bytes] = default_fetch,
+    metadata=None,
+    extract: Callable[..., dict] | None = None,
+    max_tracks: int = 200,
+) -> Playlist:
     """Descarga y parsea una playlist ya clasificada. Nunca deja escapar excepciones crudas."""
     try:
         if kind is Kind.SPOTIFY_PLAYLIST:
             playlist_id = spotify_playlist_id(urlsplit(url).path)
             if not playlist_id:
                 raise PlaylistError("Ese enlace de playlist de Spotify no es válido.")
-            embed = f"https://open.spotify.com/embed/playlist/{playlist_id}"
-            html = fetch(embed, timeout=8.0, limit=PLAYLIST_PAGE_LIMIT, retries=1).decode("utf-8", errors="replace")
-            return parse_spotify_embed(html)
+            # /items solo funciona para playlists del usuario autenticado. Client credentials
+            # no lo es: si la API no entrega ítems, se usa el embed público.
+            if metadata is not None and getattr(metadata, "spotify_enabled", False):
+                loaded = metadata.playlist_items(playlist_id, max_tracks=max_tracks)
+                if loaded is not None:
+                    name, tracks, total = loaded
+                    if not tracks:
+                        raise PlaylistError("Esa playlist de Spotify no tiene canciones.")
+                    return Playlist(name=name or "playlist", tracks=tracks, total=total or len(tracks))
+            return _spotify_embed(playlist_id, fetch)
         if kind is Kind.APPLE_PLAYLIST:
             html = fetch(url, timeout=8.0, limit=PLAYLIST_PAGE_LIMIT, retries=1).decode("utf-8", errors="replace")
             return parse_apple_playlist(html)
+        if kind is Kind.YOUTUBE_PLAYLIST:
+            if extract is None:
+                raise PlaylistError("No pude leer esa playlist de YouTube.")
+            info = extract(url, limit=max_tracks)
+            return parse_youtube_playlist(info, limit=max_tracks)
         raise PlaylistError("Ese tipo de playlist no está soportado.")
     except PlaylistError:
         raise

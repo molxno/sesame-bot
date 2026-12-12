@@ -55,9 +55,10 @@ jobs:
   image:
     # Construye la imagen real (sin publicarla) y comprueba que el bot importa dentro de ella.
     # Los tests corren en el runner; esto valida el Dockerfile y las librerías nativas de audio.
+    # Deno y el proveedor de PO tokens se descargan en el build; 25 min evita un corte a medias.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: docker/build-push-action@v7
@@ -65,7 +66,7 @@ jobs:
           context: .
           load: true
           tags: sesame-bot:pr
-      - run: docker run --rm sesame-bot:pr python -c "import sys, discord, nacl, davey, audioop, yt_dlp, sesame.app; print('OK', sys.version.split()[0], discord.__version__)"
+      - run: docker run --rm sesame-bot:pr python -c "import os, shutil, sys, discord, nacl, davey, audioop, yt_dlp, sesame.app; assert shutil.which('deno'); assert os.path.isfile('/usr/local/libexec/bgutil-pot'); assert os.path.isdir('/home/sesame/.config/yt-dlp/plugins/bgutil/yt_dlp_plugins'); print('OK', sys.version.split()[0], discord.__version__, yt_dlp.version.__version__)"
 
   publish:
     needs: test

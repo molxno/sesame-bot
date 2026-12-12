@@ -1,4 +1,5 @@
 .venv
+cookies*.txt
 .env
 *.log
 .git

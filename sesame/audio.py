@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import re
 import shlex
 import threading
@@ -33,15 +34,27 @@ def mix_duck(music: bytes, voice: bytes, duck: float) -> bytes:
     return audioop.add(audioop.mul(music, 2, duck), voice, 2)
 
 
+def ffmpeg_proxy_args(proxy: str | None) -> str:
+    """-http_proxy solo para http(s). socks5 va en el entorno del proceso (FFmpeg no lo tunela igual)."""
+    if not proxy:
+        return ""
+    scheme = proxy.split(":", 1)[0].lower()
+    if scheme in {"http", "https"}:
+        return f" -http_proxy {shlex.quote(proxy)}"
+    return ""
+
+
 class StreamSource(discord.FFmpegPCMAudio):
     """FFmpeg con protocolos restringidos, tope de duración y captura de errores."""
 
-    def __init__(self, track: ResolvedTrack, max_seconds: int) -> None:
+    def __init__(self, track: ResolvedTrack, max_seconds: int, proxy: str | None = None) -> None:
         self.errors = io.BytesIO()
+        self._proxy = proxy or None
         before = (
             f"-nostdin -loglevel error -protocol_whitelist {_PROTOCOLS} "
             "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -rw_timeout 15000000"
         )
+        before += ffmpeg_proxy_args(self._proxy)
         if track.headers:
             header_blob = "".join(f"{k}: {v}\r\n" for k, v in track.headers.items())
             before += f" -headers {shlex.quote(header_blob)}"
@@ -51,6 +64,14 @@ class StreamSource(discord.FFmpegPCMAudio):
             options=f"-vn -sn -dn -threads 1 -t {int(max_seconds)}",
             stderr=self.errors,
         )
+
+    def _spawn_process(self, args, **subprocess_kwargs):
+        if self._proxy:
+            env = os.environ.copy()
+            for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+                env[key] = self._proxy
+            subprocess_kwargs["env"] = env
+        return super()._spawn_process(args, **subprocess_kwargs)
 
     def failed(self) -> str | None:
         text = self.errors.getvalue().decode("utf-8", errors="replace").strip()
