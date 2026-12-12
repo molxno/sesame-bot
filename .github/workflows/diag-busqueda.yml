@@ -12,12 +12,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: diag
+      - uses: actions/checkout@v4
+        with:
           ref: feature/youtube-spotify
-      - run: docker build -t sesame-bot:probe .
-      - name: Prueba en vivo (sin cookies, IP de datacenter)
-        run: echo skip || docker run --rm -e PYTHONPATH=/app -v "$PWD/scripts:/app/scripts:ro" sesame-bot:probe python scripts/live_probe.py
-      - name: Arranque real del entrypoint (sin token, debe levantar el proveedor)
-        run: echo skip
-      - name: yt-dlp verbose (token y error exacto)
+          path: app
+      - run: docker build -t sesame-bot:probe app
+      - name: Prueba en vivo con cookies (IP de datacenter)
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
-          docker run --rm --entrypoint sh sesame-bot:probe -c '/usr/local/libexec/bgutil-pot server --host 127.0.0.1 --port 4416 >/dev/null 2>&1 & sleep 4; yt-dlp -v --simulate --print "%(title)s | %(channel)s | %(duration)s" "https://www.youtube.com/watch?v=kJQP7kiw5Fk" 2>&1 | grep -iE "pot|po token|bgutil|jsc|deno|error|warning|sign in|despacito|providers" | head -40; echo ---; yt-dlp --simulate --flat-playlist --print "%(title)s" "ytsearch3:despacito luis fonsi" 2>&1 | head -10'
+          docker run --rm -e YT_COOKIES -e PYTHONPATH=/app \
+            -v "$PWD/app/scripts:/app/scripts:ro" -v "$PWD/diag/diagscripts:/diag:ro" \
+            sesame-bot:probe python /diag/probe_cookies.py
