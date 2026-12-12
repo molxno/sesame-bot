@@ -20,4 +20,4 @@ jobs:
       - name: Reproducción real con StreamSource
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
-        run: docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" -e PYTHONPATH=/app sesame-bot:probe python /diag/probe_play.py
+        run: docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" -e PYTHONPATH=/app sesame-bot:probe timeout 200 python -u /diag/probe_play.py; echo salida=$?; docker ps -q | xargs -r docker kill

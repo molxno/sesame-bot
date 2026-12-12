@@ -1,5 +1,7 @@
 """Reproduce con StreamSource del bot (yt-dlp -> FFmpeg) y comprueba audio, memoria y limpieza."""
-import audioop, glob, os, subprocess, sys, time
+import audioop, faulthandler, glob, os, subprocess, sys, time
+faulthandler.dump_traceback_later(150, exit=True)
+print("inicio", flush=True)
 sys.path.insert(0, "/app")
 from sesame.youtube_runtime import install_cookies
 from sesame.resolver import AudioResolver
@@ -39,8 +41,10 @@ res = AudioResolver(900, 200, match_min_score=55, metadata=MetadataLookup(client
 
 for query, seconds, skip in (("hace calor plan b", 15, False), ("bby wow karol g", 15, False), ("despacito", 3, True)):
     t0 = time.perf_counter()
+    print("resolviendo", query, flush=True)
     track = res.resolve(query)
     src = StreamSource(track, 900, cookiefile=str(cookie) if cookie else None, refresh=res.refresh if hasattr(res, "refresh") else None)
+    print("  resuelto, abriendo StreamSource", flush=True)
     frames, total, loud, first = 0, 0, 0, None
     peak = 0
     while frames < seconds * 50:
@@ -48,6 +52,7 @@ for query, seconds, skip in (("hace calor plan b", 15, False), ("bby wow karol g
         if not data:
             break
         if first is None:
+            print("  primer frame", flush=True)
             first = time.perf_counter() - t0
         frames += 1
         total += len(data)
@@ -59,6 +64,7 @@ for query, seconds, skip in (("hace calor plan b", 15, False), ("bby wow karol g
     print(f"[{query}] {track.title} | audio={frames/50:.1f}s de {seconds}s | con sonido={loud*100//max(frames,1)}% | "
           f"primer audio a {first or 0:.1f}s | RSS ~{peak or (rss('python')+rss('ffmpeg')+rss('bgutil-pot'))} MB | "
           f"yt-dlp vivos={procs('yt_dlp')} ffmpeg vivos={procs('ffmpeg')} | fallo={src.failed()}")
+    print("  cleanup...", flush=True)
     src.cleanup()
     time.sleep(1.5)
     print(f"   tras cleanup{' (skip a medias)' if skip else ''}: yt-dlp vivos={procs('yt_dlp')} ffmpeg vivos={procs('ffmpeg')}")
