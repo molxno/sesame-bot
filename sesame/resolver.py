@@ -34,7 +34,7 @@ from .matching import (
     variant_markers,
 )
 from .net import fetch as http_fetch
-from .youtube_runtime import YT_LIMIT_MESSAGE, YoutubeBreaker
+from .youtube_runtime import YT_LIMIT_MESSAGE, YoutubeBreaker, is_youtube_block
 
 log = logging.getLogger("sesame.resolver")
 
@@ -417,10 +417,32 @@ class _YdlLogger:
     info = debug
 
     def warning(self, message: object) -> None:
-        return None
+        text = str(message)
+        if "cookie" in text.lower():
+            _warn_once("cookies", "yt-dlp: %s", _short_reason(text))
 
     def error(self, message: object) -> None:
         return None
+
+
+_warned: set[str] = set()
+_warned_lock = threading.Lock()
+
+
+def _warn_once(key: str, fmt: str, *args: object) -> None:
+    """Un aviso por clave y por proceso: el log no se llena si YouTube insiste."""
+    with _warned_lock:
+        if key in _warned:
+            return
+        _warned.add(key)
+    log.warning(fmt, *args)
+
+
+def _short_reason(text: str) -> str:
+    """Motivo legible del error de yt-dlp, sin URLs y acotado."""
+    text = re.sub(r"https?://\S+", "<url>", str(text))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:240]
 
 
 class AudioResolver:
@@ -464,6 +486,7 @@ class AudioResolver:
         return self._play_url(page, "YouTube", youtube=True)
 
     def resolve(self, raw_query: str) -> ResolvedTrack:
+        self._new_job()
         query = clean_text(raw_query, self.max_query_chars)
         if not query:
             raise ResolveError("Escribe el nombre de una canción o un enlace.")
@@ -494,12 +517,7 @@ class AudioResolver:
             self._tls.job = job
         return job
 
-    @property
-    def last_trace(self) -> dict:
-        return self._job()["trace"]
-
-    def resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
-        """Busca audio en YouTube a partir de metadatos ya conocidos."""
+    def _new_job(self, official_duration=None) -> dict:
         job = {
             "hit_block": False,
             "trace": {
@@ -508,10 +526,30 @@ class AudioResolver:
                 "channel": "",
                 "accepted_query": "",
                 "po_token": False,
-                "official_duration": meta.duration,
+                "official_duration": official_duration,
             },
         }
         self._tls.job = job
+        return job
+
+    def _block(self, exc: BaseException) -> bool:
+        """¿Es un bloqueo de YouTube? Cuenta para el circuito una sola vez por petición y deja el motivo en el log."""
+        if not is_youtube_block(exc):
+            return False
+        job = self._job()
+        if not job["hit_block"]:
+            job["hit_block"] = True
+            log.warning("YouTube rechazó al bot: %s", _short_reason(exc))
+            self.breaker.failure(exc)
+        return True
+
+    @property
+    def last_trace(self) -> dict:
+        return self._job()["trace"]
+
+    def resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
+        """Busca audio en YouTube a partir de metadatos ya conocidos."""
+        job = self._new_job(meta.duration)
         blocked = self.breaker.blocked_message()
         if blocked:
             raise ResolveError(blocked)
@@ -525,9 +563,10 @@ class AudioResolver:
             if track is not None:
                 job["trace"]["isrc_used"] = True
                 return track
-        track = self._search_youtube(meta, meta.search_query())
-        if track is not None:
-            return track
+        if not job["hit_block"]:
+            track = self._search_youtube(meta, meta.search_query())
+            if track is not None:
+                return track
         if job["hit_block"]:
             raise ResolveError(YT_LIMIT_MESSAGE)
         raise self._not_found(meta)
@@ -537,12 +576,13 @@ class AudioResolver:
         blocked = self.breaker.blocked_message()
         if blocked:
             raise ResolveError(blocked)
+        self._new_job()
         try:
             info = self._extract(url, flat=True, playlist_end=limit) or {}
         except ResolveError:
             raise
         except Exception as exc:
-            if self.breaker.failure(exc):
+            if self._block(exc):
                 raise ResolveError(YT_LIMIT_MESSAGE) from exc
             raise
         self.breaker.success()
@@ -611,8 +651,7 @@ class AudioResolver:
         try:
             info = self._extract(url)
         except Exception as exc:
-            if youtube and self.breaker.failure(exc):
-                self._job()["hit_block"] = True
+            if youtube and self._block(exc):
                 raise ResolveError(YT_LIMIT_MESSAGE) from exc
             raise
         if youtube:
@@ -632,12 +671,9 @@ class AudioResolver:
         try:
             found = self._extract(f"ytsearch{self.youtube_search_results}:{query}", flat=True) or {}
         except Exception as exc:
-            if self.breaker.failure(exc):
-                self._job()["hit_block"] = True
-                if self.breaker.is_open():
-                    raise ResolveError(YT_LIMIT_MESSAGE) from exc
+            if self._block(exc):
                 return None
-            log.info("Búsqueda de YouTube falló: %s", str(exc)[:200])
+            log.info("Búsqueda de YouTube falló: %s", _short_reason(exc))
             return None
         self.breaker.success()
         floor = self.official_min_score if self.official_only else self.match_min_score
@@ -657,10 +693,8 @@ class AudioResolver:
             except TrackTooLong:
                 raise
             except Exception as exc:
-                if self.breaker.failure(exc):
-                    self._job()["hit_block"] = True
-                    if self.breaker.is_open():
-                        raise ResolveError(YT_LIMIT_MESSAGE) from exc
+                if self._block(exc):
+                    return None
                 continue
             self.breaker.success()
             if not info:
