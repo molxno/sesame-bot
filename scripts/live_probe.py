@@ -138,6 +138,64 @@ def _provider_rss() -> int:
     return total
 
 
+def _sanitize(text: str) -> str:
+    text = re.sub(r"https?://\S+", "[url]", text)
+    text = re.sub(r"[A-Za-z0-9_\-]{40,}", "[redacted]", text)
+    return text.replace("|", "/")[:240]
+
+
+def _print_pot_providers() -> None:
+    try:
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube.pot._registry import _pot_providers
+
+        notes: list[str] = []
+
+        class _Log:
+            def debug(self, message: object) -> None:
+                text = str(message).lower()
+                if "plugin" in text or "pot" in text or "bgutil" in text:
+                    notes.append(_sanitize(str(message)))
+
+            info = warning = error = debug
+
+        with YoutubeDL({"quiet": True, "noprogress": True, "verbose": True, "logger": _Log()}):
+            names = sorted(str(name) for name in _pot_providers.value)
+        print("PO providers:", ", ".join(names) or "ninguno")
+        for note in notes[:8]:
+            print("PO note:", note)
+    except Exception as exc:
+        print(f"PO providers: no pude listarlos ({type(exc).__name__}: {_sanitize(str(exc))})")
+
+
+def _log_extract_errors(resolver) -> None:
+    original = resolver._extract
+
+    def wrapped(target, *args, **kwargs):
+        try:
+            return original(target, *args, **kwargs)
+        except Exception as exc:
+            kind = "busqueda" if str(target).startswith("ytsearch") else "video"
+            print(
+                f"EXTRACT_ERR {kind} {type(exc).__name__}: {_sanitize(str(exc))} "
+                f"po_token={resolver.last_trace.get('po_token')}"
+            )
+            _print_minter()
+            raise
+
+    resolver._extract = wrapped
+
+
+def _print_minter() -> None:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:4416/minter_cache", timeout=2) as response:
+            raw = response.read(4000)
+    except Exception as exc:
+        print(f"MINTER no leído ({type(exc).__name__})")
+        return
+    print(f"MINTER bytes={len(raw)} parece_json={raw[:1] in (b'{', b'[')}")
+
+
 def _spotify_embed_hint(url: str, parsed: int) -> None:
     """Compara lo que parseó el bot con un total declarado en el HTML del embed, si existe."""
     playlist_id = url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
@@ -169,6 +227,7 @@ def main() -> int:
     from sesame.metadata import MetadataLookup
     from sesame.playlists import load_playlist
     from sesame.resolver import AudioResolver, Kind, ResolveError
+    from sesame.youtube_runtime import YoutubeBreaker
 
     root = Path(__file__).resolve().parents[1]
     load_dotenv(root / ".env")
@@ -180,6 +239,7 @@ def main() -> int:
         min_score=settings.match_min_score,
     )
     provider = _ensure_provider()
+    _print_pot_providers()
     resolver = AudioResolver(
         settings.max_track_seconds,
         settings.max_query_chars,
@@ -189,8 +249,9 @@ def main() -> int:
         official_min_score=settings.official_min_score,
         duration_tolerance=settings.duration_tolerance,
         youtube_search_results=settings.youtube_search_results,
-        breaker=None,
+        breaker=YoutubeBreaker(failures=100, cooldown=600),
     )
+    _log_extract_errors(resolver)
     print(f"RSS reposo python={_rss()} kB proveedor={_provider_rss()} kB deno={_named_rss('deno')} kB")
     print("| consulta YouTube | canal | título | duración | oficial | ISRC | PO token | s |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -231,7 +292,9 @@ def main() -> int:
                 played = True
                 _playback_rss(track.stream_url, track.headers)
         except ResolveError as exc:
-            print(f"| {raw} | ERROR | {exc.user_message.replace('|', '/')} | | | | | {time.perf_counter() - started:.1f} |")
+            trace = resolver.last_trace
+            print(f"| {raw} | ERROR | {exc.user_message.replace('|', '/')} | | | | {'sí' if trace.get('po_token') else 'no'} | {time.perf_counter() - started:.1f} |")
+            print(f"  consultas={trace.get('queries')} po_token={trace.get('po_token')}")
         except Exception as exc:
             print(f"| {raw} | ERROR | {type(exc).__name__}: {str(exc)[:180].replace('|', '/')} | | | | | {time.perf_counter() - started:.1f} |")
 
