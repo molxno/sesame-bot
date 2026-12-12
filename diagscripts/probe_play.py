@@ -1,6 +1,6 @@
 """Reproduce con StreamSource del bot (yt-dlp -> FFmpeg) y comprueba audio, memoria y limpieza."""
 import audioop, faulthandler, glob, os, subprocess, sys, time
-faulthandler.dump_traceback_later(150, exit=True)
+faulthandler.dump_traceback_later(170, exit=True)
 print("inicio", flush=True)
 sys.path.insert(0, "/app")
 from sesame.youtube_runtime import install_cookies
