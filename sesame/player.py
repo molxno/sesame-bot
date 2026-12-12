@@ -12,10 +12,11 @@ from typing import Any
 import discord
 
 from . import dave
-from .audio import MixerSource, StreamSource, TtsQueue, tone_source
+from .audio import MixerSource, StreamError, StreamSource, TtsQueue, tone_source
 from .config import Settings
 from .matching import TrackMeta
 from .resolver import ResolveError, ResolvedTrack
+from .youtube_runtime import YT_LIMIT_MESSAGE
 
 log = logging.getLogger("sesame.player")
 
@@ -33,28 +34,47 @@ class QueueItem:
     duration: int | None = None
     source: str = ""
     variant: str | None = None
+    track: ResolvedTrack | None = None
     _task: asyncio.Task[Any] | None = field(default=None, repr=False, compare=False)
 
     @property
     def needs_resolve(self) -> bool:
         return self.open is None and self.pending is not None
 
-    def attach(self, track: ResolvedTrack, settings: Settings) -> None:
+    def attach(
+        self,
+        track: ResolvedTrack,
+        settings: Settings,
+        *,
+        cookiefile: str | None = None,
+        refresh: Callable[[ResolvedTrack], ResolvedTrack] | None = None,
+    ) -> None:
         self.title = track.title
         self.duration = track.duration
         self.source = track.source
         self.variant = track.variant
+        self.track = track
         proxy = settings.yt_proxy or None
-        self.open = lambda: StreamSource(track, settings.max_track_seconds, proxy=proxy)
+        self.open = lambda: StreamSource(
+            track,
+            settings.max_track_seconds,
+            proxy=proxy,
+            cookiefile=cookiefile,
+            refresh=refresh,
+        )
         self.pending = None
 
     @classmethod
-    def music(cls, track: ResolvedTrack, settings: Settings) -> "QueueItem":
-        proxy = settings.yt_proxy or None
-        item = cls(track.title, "music", lambda: StreamSource(track, settings.max_track_seconds, proxy=proxy))
-        item.duration = track.duration
-        item.source = track.source
-        item.variant = track.variant
+    def music(
+        cls,
+        track: ResolvedTrack,
+        settings: Settings,
+        *,
+        cookiefile: str | None = None,
+        refresh: Callable[[ResolvedTrack], ResolvedTrack] | None = None,
+    ) -> "QueueItem":
+        item = cls(track.title, "music")
+        item.attach(track, settings, cookiefile=cookiefile, refresh=refresh)
         return item
 
     @classmethod
@@ -87,9 +107,15 @@ class GuildPlayer:
         settings: Settings,
         on_idle: Callable[[discord.Guild], None],
         resolve_pending: Callable[[TrackMeta], Coroutine[Any, Any, ResolvedTrack]] | None = None,
+        cookiefile: str | None = None,
+        refresh_track: Callable[[ResolvedTrack], ResolvedTrack] | None = None,
+        on_block: Callable[[str], None] | None = None,
     ) -> None:
         self.guild = guild
         self.settings = settings
+        self.cookiefile = cookiefile
+        self.refresh_track = refresh_track
+        self.on_block = on_block
         self.queue: deque[QueueItem] = deque()
         self.tts = TtsQueue(settings.tts_max_pending)
         self.now_playing: QueueItem | None = None
@@ -135,6 +161,13 @@ class GuildPlayer:
 
     def close(self) -> None:
         self.clear()
+        mixer = self._mixer
+        self._mixer = None
+        if mixer is not None:
+            try:
+                mixer.cleanup()
+            except Exception:
+                log.debug("cleanup al cerrar el reproductor", exc_info=True)
         self._task.cancel()
 
     # --- Bucle interno ---
@@ -194,10 +227,15 @@ class GuildPlayer:
                 if item.open is None:
                     raise RuntimeError("sin fuente de audio")
                 music = item.open()
+            except StreamError as exc:
+                log.info("Fuente de audio: %s", exc.user_message)
+                self.now_playing = None
+                await self._announce(f"{exc.user_message} Sigo con la siguiente.")
+                return
             except Exception:
                 log.exception("No pude abrir la fuente de audio")
                 self.now_playing = None
-                await self._announce(f"No pude reproducir **{_escape(item.title)}**.")
+                await self._announce(f"No pude reproducir **{_escape(item.title)}**. Sigo con la siguiente.")
                 return
 
         mixer = MixerSource(music, self.tts, self.settings.tts_duck)
@@ -229,8 +267,20 @@ class GuildPlayer:
         if isinstance(music, StreamSource) and item is not None:
             problem = music.failed()
             if problem:
-                log.warning("ffmpeg: %s", problem)
-                await self._announce(f"No pude reproducir **{_escape(item.title)}**.")
+                log.warning("audio: %s", problem)
+                if music.blocked and not music.block_counted and self.on_block is not None:
+                    try:
+                        self.on_block(problem)
+                    except Exception:
+                        log.debug("no pude anotar el bloqueo de YouTube", exc_info=True)
+                if music.blocked:
+                    if not self._breaker_announced:
+                        self._breaker_announced = True
+                        await self._announce(YT_LIMIT_MESSAGE)
+                else:
+                    await self._announce(
+                        f"No pude reproducir **{_escape(item.title)}**. Sigo con la siguiente."
+                    )
 
     async def _resolve_item(self, item: QueueItem) -> bool:
         if item.open is not None:
@@ -248,7 +298,7 @@ class GuildPlayer:
             return False
         try:
             track = await self._resolve_pending(item.pending)
-            item.attach(track, self.settings)
+            self._bind(item, track)
             self._breaker_announced = False
             return True
         except asyncio.CancelledError:
@@ -286,13 +336,19 @@ class GuildPlayer:
                     return
                 track = await self._resolve_pending(nxt.pending)
                 if nxt.needs_resolve:
-                    nxt.attach(track, self.settings)
+                    self._bind(nxt, track)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 log.info("Precarga falló para %s", nxt.title)
 
         nxt._task = asyncio.create_task(_run(), name=f"sesame-preload-{self.guild.id}")
+
+    def _bind(self, item: QueueItem, track: ResolvedTrack) -> None:
+        item.attach(track, self.settings, cookiefile=self.cookiefile, refresh=self.refresh_track)
+
+    def music_item(self, track: ResolvedTrack) -> QueueItem:
+        return QueueItem.music(track, self.settings, cookiefile=self.cookiefile, refresh=self.refresh_track)
 
 
 class PlayerRegistry:
@@ -304,10 +360,16 @@ class PlayerRegistry:
         settings: Settings,
         *,
         resolve_pending: Callable[[TrackMeta], Coroutine[Any, Any, ResolvedTrack]] | None = None,
+        cookiefile: str | None = None,
+        refresh_track: Callable[[ResolvedTrack], ResolvedTrack] | None = None,
+        on_block: Callable[[str], None] | None = None,
     ) -> None:
         self.client = client
         self.settings = settings
         self._resolve_pending = resolve_pending
+        self._cookiefile = cookiefile
+        self._refresh_track = refresh_track
+        self._on_block = on_block
         self._players: dict[int, GuildPlayer] = {}
         self._tts_channels: dict[int, int] = {}
         self._empty_timers: dict[int, asyncio.Task[None]] = {}
@@ -319,7 +381,13 @@ class PlayerRegistry:
         player = self._players.get(guild.id)
         if player is None:
             player = GuildPlayer(
-                guild, self.settings, on_idle=self._release_soon, resolve_pending=self._resolve_pending
+                guild,
+                self.settings,
+                on_idle=self._release_soon,
+                resolve_pending=self._resolve_pending,
+                cookiefile=self._cookiefile,
+                refresh_track=self._refresh_track,
+                on_block=self._on_block,
             )
             self._players[guild.id] = player
         return player

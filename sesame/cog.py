@@ -91,7 +91,14 @@ class Music(commands.Cog):
         self._tts_pool = ThreadPoolExecutor(s.tts_workers, thread_name_prefix="sesame-tts")
         self._extract_pending = 0
         self._tts_pending = 0
-        self.registry = PlayerRegistry(bot, s, resolve_pending=self._resolve_meta)
+        self.registry = PlayerRegistry(
+            bot,
+            s,
+            resolve_pending=self._resolve_meta,
+            cookiefile=str(cookiefile) if cookiefile else None,
+            refresh_track=self.resolver.refresh,
+            on_block=self._count_youtube_block,
+        )
         # Límites anti-spam
         self.play_user = RateLimiter(s.play_user_rate, s.play_user_window)
         self.play_guild = RateLimiter(s.play_guild_rate, s.play_guild_window)
@@ -124,6 +131,10 @@ class Music(commands.Cog):
 
     async def _resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
         return await self._in_extract_pool(self.resolver.resolve_meta, meta)
+
+    def _count_youtube_block(self, text: str) -> None:
+        """Un 403 o bot-check al reproducir cuenta para el circuito, igual que al buscar."""
+        self.resolver.breaker.failure(RuntimeError(text))
 
     def _player_if_connected(self, ctx: commands.Context):
         if ctx.guild is None or ctx.guild.voice_client is None:
@@ -177,7 +188,7 @@ class Music(commands.Cog):
             return
         player = self.registry.get(ctx.guild)
         player.announce_channel_id = ctx.channel.id
-        if not player.enqueue(QueueItem.music(track, self.settings)):
+        if not player.enqueue(player.music_item(track)):
             await ctx.send(f"La cola está llena ({self.settings.max_queue} canciones).")
             return
         minutes, seconds = divmod(track.duration, 60)

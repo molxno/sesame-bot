@@ -4,7 +4,9 @@ Seguridad:
 - Solo se aceptan enlaces de dominios conocidos (allowlist). Cualquier otra URL se rechaza
   antes de tocar la red: evita SSRF (p. ej. 169.254.169.254, localhost) y el extractor
   genérico de yt-dlp.
-- El stream final debe ser http(s); FFmpeg además limita los protocolos (ver audio.py).
+- El stream final debe ser http(s). YouTube no se lo abre FFmpeg: yt-dlp lo
+  descarga con el info JSON ya resuelto. Bandcamp sí va directo a FFmpeg, que
+  limita los protocolos (ver audio.py).
 - Se rechazan directos (sin duración) y pistas más largas que el máximo configurado.
 
 Diseño: metadatos oficiales (Spotify, si no iTunes, si no Deezer) y el audio solo en
@@ -96,6 +98,10 @@ class ResolvedTrack:
     headers: dict[str, str] = field(default_factory=dict)
     variant: str | None = None
     match_score: float | None = None
+    format_id: str = ""
+    webpage_url: str = ""
+    # Info ya resuelta para --load-info-json. No va en repr: trae URLs firmadas.
+    info: dict | None = field(default=None, compare=False, repr=False)
 
 
 def clean_text(text: str, limit: int) -> str:
@@ -279,7 +285,59 @@ def validate_info(info: dict | None, source: str, max_seconds: int) -> ResolvedT
         if "\r" not in str(k) + str(v) and "\n" not in str(k) + str(v)
     }
     title = clean_text(str(info.get("title") or "Sin título"), 100) or "Sin título"
-    return ResolvedTrack(title=title, stream_url=stream_url, source=source, duration=duration, headers=headers)
+    stored = None
+    format_id = ""
+    webpage = ""
+    if source == "YouTube":
+        stored = playback_info(info)
+        format_id = str(info.get("format_id") or "bestaudio/best")
+        webpage = youtube_page(str(info.get("webpage_url") or info.get("original_url") or ""))
+    return ResolvedTrack(
+        title=title,
+        stream_url=stream_url,
+        source=source,
+        duration=duration,
+        headers=headers,
+        format_id=format_id,
+        webpage_url=webpage,
+        info=stored,
+    )
+
+
+def youtube_page(url: str) -> str:
+    """URL de watch/youtu.be ya clasificada. Vacío si no es una página de YouTube."""
+    raw = url.strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme not in {"http", "https"} or host not in YOUTUBE_HOSTS:
+        return ""
+    return raw
+
+
+def playback_info(info: dict) -> dict:
+    """Copia JSON del info de yt-dlp, sin cookies. La usa --load-info-json."""
+    import yt_dlp
+
+    raw = dict(info)
+    if not raw.get("webpage_url") and raw.get("original_url"):
+        raw["webpage_url"] = raw["original_url"]
+    cleaned = yt_dlp.YoutubeDL.sanitize_info(raw, True)
+    headers = {
+        str(key): str(value)
+        for key, value in (cleaned.get("http_headers") or {}).items()
+        if str(key).lower() != "cookie" and "\r" not in f"{key}{value}" and "\n" not in f"{key}{value}"
+    }
+    if headers:
+        cleaned["http_headers"] = headers
+    else:
+        cleaned.pop("http_headers", None)
+    cleaned.pop("cookies", None)
+    return cleaned
 
 
 def _http_get(url: str, *, timeout: float, limit: int) -> str:
@@ -397,6 +455,13 @@ class AudioResolver:
         self.proxy = proxy or None
         self.breaker = breaker or YoutubeBreaker()
         self._tls = threading.local()
+
+    def refresh(self, track: ResolvedTrack) -> ResolvedTrack:
+        """Una extracción nueva de la misma página de YouTube. La usa un audio con URL vencida."""
+        page = youtube_page(track.webpage_url)
+        if not page:
+            raise ResolveError("No pude actualizar el audio de YouTube.")
+        return self._play_url(page, "YouTube", youtube=True)
 
     def resolve(self, raw_query: str) -> ResolvedTrack:
         query = clean_text(raw_query, self.max_query_chars)

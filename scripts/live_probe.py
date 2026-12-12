@@ -92,32 +92,65 @@ def _ensure_provider() -> subprocess.Popen | None:
     return proc
 
 
-def _playback_rss(stream_url: str, headers: dict[str, str]) -> None:
-    """Lee 3 s con FFmpeg para medir RSS reproduciendo. No imprime la URL."""
-    header = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
-    cmd = [
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-protocol_whitelist", "https,http,tls,tcp,crypto,hls",
-    ]
-    if header and "\n" not in header.replace("\r\n", ""):
-        cmd += ["-headers", header]
-    cmd += ["-i", stream_url, "-t", "3", "-f", "null", "-"]
+def _stop_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.terminate()
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as exc:
-        print(f"RSS reproduciendo: ffmpeg no arrancó ({type(exc).__name__})")
-        return
-    time.sleep(1.2)
-    print(
-        f"RSS reproduciendo python={_rss()} kB ffmpeg={_rss(proc.pid)} kB "
-        f"proveedor={_named_rss('bgutil-pot')} kB deno={_named_rss('deno')} kB"
-    )
-    try:
-        code = proc.wait(timeout=25)
+        proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.kill()
-        code = -1
-    print(f"ffmpeg muestra código {code}")
+        proc.wait(timeout=5)
+
+
+def _playback_rss(track) -> None:
+    """Mide la RSS con yt-dlp escribiendo el audio y FFmpeg leyendo la tubería. No imprime URLs."""
+    from sesame.audio import write_info_json, ytdlp_stream_args
+
+    info = getattr(track, "info", None)
+    if getattr(track, "source", "") != "YouTube" or not info:
+        print("RSS reproduciendo: la pista no trae info de YouTube")
+        return
+    path = write_info_json(info)
+    cmd = ytdlp_stream_args(
+        info_json=path,
+        format_id=getattr(track, "format_id", "") or "bestaudio/best",
+        cookiefile=None,
+        proxy=None,
+    )
+    limit_kb = 512 * 1024
+    try:
+        ytdlp = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"RSS reproduciendo: yt-dlp no arrancó ({type(exc).__name__})")
+        os.remove(path)
+        return
+    assert ytdlp.stdout is not None
+    ffmpeg = subprocess.Popen(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-t", "3", "-f", "null", "-"],
+        stdin=ytdlp.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    ytdlp.stdout.close()
+    time.sleep(1.5)
+    parts = {
+        "python": _rss(),
+        "yt-dlp": _rss(ytdlp.pid),
+        "ffmpeg": _rss(ffmpeg.pid),
+        "proveedor": _provider_rss(),
+        "deno": _named_rss("deno"),
+    }
+    total = sum(parts.values())
+    detail = " ".join(f"{name}={value} kB" for name, value in parts.items())
+    print(f"RSS reproduciendo {detail} total={total} kB ({total / 1024:.0f} MB) límite=512 MB")
+    if total > limit_kb:
+        print(f"RSS por encima del límite del contenedor ({total} kB > {limit_kb} kB)")
+    _stop_proc(ytdlp)
+    _stop_proc(ffmpeg)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _provider_rss() -> int:
@@ -202,9 +235,9 @@ def main() -> int:
                 f"RSS tras '{raw}' python={_rss()} kB proveedor={_provider_rss()} kB deno={_named_rss('deno')} kB",
                 flush=True,
             )
-            if not played and track.stream_url.startswith("https://"):
+            if not played and track.source == "YouTube" and track.info:
                 played = True
-                _playback_rss(track.stream_url, track.headers)
+                _playback_rss(track)
         except ResolveError as exc:
             print(f"| {raw} | ERROR | {exc.user_message.replace('|', '/')} | | | | | {time.perf_counter() - started:.1f} |")
         except Exception as exc:
