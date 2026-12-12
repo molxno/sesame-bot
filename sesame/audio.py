@@ -559,6 +559,14 @@ class StreamSource(discord.FFmpegPCMAudio):
             self._state.stopping = True
             ytdlp = self._state.proc
         _stop_process(ytdlp)
+        # FFmpeg primero: si se cierra su stdin mientras el hilo escritor de discord.py está bloqueado
+        # en write() (FFmpeg ya no lee porque nadie consume su salida), close() espera el lock del
+        # buffer para siempre. Con FFmpeg muerto, write() falla con EPIPE y el hilo suelta el lock.
+        if ffmpeg is not None:
+            _stop_process(ffmpeg)
+        writer = getattr(self, "_pipe_writer_thread", None)
+        if writer is not None and writer is not threading.current_thread():
+            writer.join(timeout=_STOP_TIMEOUT)
         stdin = getattr(self, "_stdin", None)
         if stdin is not None and stdin is not MISSING:
             try:
@@ -566,11 +574,6 @@ class StreamSource(discord.FFmpegPCMAudio):
             except Exception:
                 pass
         self._stdin = _NullIO()
-        writer = getattr(self, "_pipe_writer_thread", None)
-        if writer is not None and writer is not threading.current_thread():
-            writer.join(timeout=_STOP_TIMEOUT)
-        if ffmpeg is not None:
-            _stop_process(ffmpeg)
         self._delete_json()
         self._stopped = True
         try:
