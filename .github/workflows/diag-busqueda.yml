@@ -17,7 +17,7 @@ jobs:
           ref: feature/youtube-spotify
           path: app
       - run: docker build -q -t sesame-bot:probe app
-      - name: Clientes de YouTube
+      - name: Reproducción real con StreamSource
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
-        run: docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" --entrypoint sh sesame-bot:probe /diag/probe_clients.sh
+        run: docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" -e PYTHONPATH=/app sesame-bot:probe python /diag/probe_play.py
