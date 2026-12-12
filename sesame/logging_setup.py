@@ -9,12 +9,15 @@ from logging.handlers import RotatingFileHandler
 
 # Forma de un token de bot de Discord: tres bloques base64 separados por puntos.
 _TOKEN_SHAPE = re.compile(r"[A-Za-z\d_-]{23,28}\.[A-Za-z\d_-]{6,7}\.[A-Za-z\d_-]{27,}")
+# Fila Netscape: dominio, flag, ruta, secure, expiración, nombre, valor.
+_COOKIE_ROW = re.compile(r"(?im)^[^\s#][^\t\n]*\t(?:TRUE|FALSE)\t/[^\t\n]*\t(?:TRUE|FALSE)\t\d+\t[^\t\n]+\t\S+")
+_COOKIE_HEADER = re.compile(r"(?i)#\s*(?:netscape http cookie file|http cookie file)")
 
 
 class RedactSecrets(logging.Filter):
     def __init__(self, *secrets: str) -> None:
         super().__init__()
-        self._secrets = [s for s in secrets if s]
+        self.secrets = [s for s in secrets if s]
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
@@ -22,9 +25,12 @@ class RedactSecrets(logging.Filter):
         except Exception:
             return True
         redacted = text
-        for secret in self._secrets:
+        for secret in self.secrets:
             redacted = redacted.replace(secret, "[REDACTED]")
         redacted = _TOKEN_SHAPE.sub("[REDACTED]", redacted)
+        if _COOKIE_HEADER.search(redacted) or _COOKIE_ROW.search(redacted):
+            redacted = _COOKIE_ROW.sub("[REDACTED]", redacted)
+            redacted = _COOKIE_HEADER.sub("[REDACTED]", redacted)
         if redacted != text:
             record.msg, record.args = redacted, ()
         return True

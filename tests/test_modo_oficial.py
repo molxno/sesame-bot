@@ -35,12 +35,7 @@ def test_user_can_ask_for_a_remix():
 
 def test_not_found_message_in_official_mode():
     resolver = AudioResolver(900, 200, official_only=True)
-
-    def nothing(meta):
-        raise ResolveError("sin coincidencias en SoundCloud")
-
-    resolver._soundcloud = nothing
-    resolver._try = lambda attempt: (_ for _ in ()).throw(ResolveError("youtube bloqueado"))
+    resolver._search_youtube = lambda *args, **kwargs: None
     try:
         resolver.resolve_meta(NEO_RONEO)
     except ResolveError as exc:

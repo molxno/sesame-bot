@@ -1,8 +1,10 @@
 # discord.py fijo en 2.7.x: sesame/dave.py parchea internos de esa versión.
 discord.py[voice]>=2.7.1,<2.8
 gTTS>=2.5.4,<3
-# yt-dlp sin tope: los sitios cambian a menudo y conviene la última versión.
-yt-dlp
+# yt-dlp[default] trae yt-dlp-ejs (retos JS de YouTube). Sin tope superior: YouTube cambia seguido.
+yt-dlp[default]>=2025.11.12
+# El plugin de PO tokens NO es el paquete PyPI bgutil-ytdlp-pot-provider==2.x (servidor Node).
+# El servidor Rust bgutil-pot 0.8.1 exige el plugin 0.8.1 del mismo release. Lo instala el Dockerfile.
 python-dotenv>=1.2.4,<2
 rapidfuzz>=3.14.7,<4
 audioop-lts; python_version >= "3.13"

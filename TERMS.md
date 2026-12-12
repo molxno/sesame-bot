@@ -1,6 +1,6 @@
 # Condiciones del Servicio de Sesame
 
-_Última actualización: 25 de noviembre de 2026_
+_Última actualización: 12 de diciembre de 2026_
 
 Sesame ("el bot") es un bot de Discord gratuito y de código abierto mantenido por **molxno** (Santiago Molano Holguín). Al añadir Sesame a un servidor o usar sus comandos aceptas estas condiciones.
 
@@ -15,7 +15,7 @@ No puedes usar Sesame para:
 - incumplir las [Condiciones del Servicio de Discord](https://discord.com/terms) o sus [Normas de la Comunidad](https://discord.com/guidelines).
 
 ## 3. Contenido de terceros
-El audio proviene de servicios externos (SoundCloud, YouTube, Bandcamp y búsquedas a partir de metadatos de Spotify, iTunes, Deezer o Apple Music). Sesame no aloja ese contenido ni es responsable de él. Cada usuario es responsable de lo que pide reproducir.
+El audio proviene de YouTube y, si pegas el enlace, de Bandcamp. El nombre de la canción sale de Spotify, iTunes, Deezer o de la página pública de Apple Music. Sesame no aloja ese contenido ni es responsable de él. Cada usuario es responsable de lo que pide reproducir. Cookies o un proxy para YouTube, si quien opera el bot los configura, se usan solo para esa extracción y pueden incumplir los términos de YouTube; no forman parte del servicio que se ofrece a los servidores de Discord.
 
 ## 4. Límites y suspensión
 Sesame aplica límites de uso (por ejemplo, número de canciones, duración y frecuencia de comandos). El mantenedor puede retirar el bot de cualquier servidor o bloquear su uso ante abuso, sin previo aviso.

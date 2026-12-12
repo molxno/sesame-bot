@@ -1,6 +1,6 @@
 # Política de Privacidad de Sesame
 
-_Última actualización: 5 de diciembre de 2026_
+_Última actualización: 12 de diciembre de 2026_
 
 Esta política explica qué datos trata Sesame, el bot de Discord mantenido por **molxno** (Santiago Molano Holguín), y para qué.
 
@@ -19,10 +19,11 @@ Sesame **no guarda** mensajes, búsquedas ni audio en ninguna base de datos. Las
 ## 4. Servicios de terceros
 Para funcionar, Sesame envía datos a:
 - **Google Translate (gTTS)**: el texto de los mensajes que se leen en voz alta, para generar la voz.
-- **SoundCloud, YouTube y Bandcamp**: las búsquedas o enlaces de `play`, para obtener audio reproducible.
-- **Spotify**: si hay `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET`, la [Web API](https://developer.spotify.com/documentation/web-api) (solo búsqueda de canciones y lectura de una pista por id, con *client credentials*) para título, artista y duración. Las playlists de Spotify se leen desde la página pública de embed, no desde el listado de la API. Si no hay credenciales o la API falla, no se envía nada a Spotify salvo el enlace público de la canción o el embed de la playlist.
+- **YouTube**: el nombre oficial de la canción (o el enlace que pegaste) para obtener audio. El PO Token se genera dentro del contenedor, en `127.0.0.1`, y no sale a otro servicio nuestro. Si quien opera el bot configura `YT_COOKIES`, esas cookies de una cuenta de Google del operador se envían a YouTube; Sesame no recibe cookies de las personas del servidor de Discord. `YT_PROXY`, si existe, es el proxy del operador.
+- **Bandcamp**: solo si pegas un enlace directo de ese sitio, para obtener ese audio.
+- **Spotify**: si hay `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET`, la [Web API](https://developer.spotify.com/documentation/web-api) con *client credentials*: búsqueda de canciones (máximo 10), lectura de una pista por id (título, artistas, duración e ISRC) y, solo si Spotify lo permite para esa playlist, `GET /playlists/{id}/items`. Las playlists ajenas se leen desde la página pública de embed. Si no hay credenciales o la API falla, no se envía nada a Spotify salvo el enlace público de la canción o el embed de la playlist.
 - **iTunes Search API (Apple) y Deezer**: respaldo gratuito, sin clave, para los mismos metadatos (título, artista, duración) cuando Spotify no está disponible.
-- **Apple Music (music.apple.com)**: si pegas el enlace de una playlist, Sesame descarga la página pública para leer el listado (no usa la API de Apple, que es de pago).
+- **Apple Music (music.apple.com)**: si pegas el enlace de una playlist, Sesame descarga la página pública para leer el listado (no usa la API de Apple, que es de pago) y luego pide a Spotify o iTunes el nombre oficial y la duración de cada canción antes de buscarla en YouTube.
 - **Microsoft Azure**: infraestructura donde se ejecuta el bot.
 - **Discord**: plataforma sobre la que funciona el bot.
 

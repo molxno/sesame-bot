@@ -92,6 +92,18 @@ def test_load_playlist_uses_spotify_embed_url():
     assert len(playlist.tracks) == 2
 
 
+def test_youtube_playlist_keeps_the_limit_message():
+    def blocked(url: str, **kwargs):
+        raise ResolveError("YouTube está limitando al bot, intenta en unos minutos.")
+
+    with pytest.raises(PlaylistError, match="limitando"):
+        load_playlist(
+            Kind.YOUTUBE_PLAYLIST,
+            "https://www.youtube.com/playlist?list=PLabcdefghijklmnop",
+            extract=blocked,
+        )
+
+
 def test_load_playlist_network_error_is_clear():
     def boom(url: str, **kwargs) -> bytes:
         raise NetError(0, reason="timeout")

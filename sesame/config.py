@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 
 def _int(name: str, default: int, *, minimum: int = 0, maximum: int | None = None) -> int:
@@ -37,6 +38,17 @@ def _bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "si", "sí", "on"}
 
 
+def _proxy(name: str) -> str:
+    """http(s) o socks5. Vacío si el valor no sirve. No registra el contenido."""
+    raw = os.getenv(name, "").strip()
+    if not raw or any(char in raw for char in "\r\n\t "):
+        return ""
+    parts = urlsplit(raw)
+    if parts.scheme not in {"http", "https", "socks5", "socks5h"} or not parts.hostname:
+        return ""
+    return raw
+
+
 def _ids(name: str) -> frozenset[int]:
     raw = os.getenv(name, "")
     ids: set[int] = set()
@@ -49,7 +61,7 @@ def _ids(name: str) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class Settings:
-    token: str
+    token: str = field(repr=False)
     version: str = "dev"
     prefix: str = "!"
 
@@ -66,7 +78,7 @@ class Settings:
     idle_leave_seconds: int = 300        # sale si no suena nada en 5 min
     empty_leave_seconds: int = 15        # sale si el canal se queda sin personas
     dave_ready_timeout: float = 6.0
-    # Emparejamiento: por debajo de MATCH_MIN_SCORE (0-100) se descarta el candidato de SoundCloud.
+    # Emparejamiento: por debajo de MATCH_MIN_SCORE (0-100) se descarta el candidato de YouTube.
     match_min_score: float = 55.0
     max_playlist_tracks: int = 200       # tope de importación; nunca más que el hueco libre de MAX_QUEUE
     # Modo oficial: solo reproduce versiones fieles (sin mix/cover/intro y con la duración oficial).
@@ -76,7 +88,12 @@ class Settings:
     playlist_user_window: int = 120      # 1 playlist / usuario / 2 min
     playlist_guild_window: int = 60      # 1 playlist / servidor / 1 min
     spotify_client_id: str = ""
-    spotify_client_secret: str = ""
+    spotify_client_secret: str = field(default="", repr=False)
+    youtube_search_results: int = 5
+    yt_cookies: str = field(default="", repr=False)
+    yt_proxy: str = field(default="", repr=False)
+    yt_breaker_failures: int = 3
+    yt_breaker_cooldown: int = 600
 
     # Extracción de audio (yt-dlp): hilos acotados
     extract_workers: int = 2
@@ -131,6 +148,11 @@ class Settings:
             playlist_guild_window=_int("PLAYLIST_GUILD_WINDOW", 60, minimum=15, maximum=3600),
             spotify_client_id=os.getenv("SPOTIFY_CLIENT_ID", "").strip(),
             spotify_client_secret=os.getenv("SPOTIFY_CLIENT_SECRET", "").strip(),
+            youtube_search_results=_int("YOUTUBE_SEARCH_RESULTS", 5, minimum=1, maximum=10),
+            yt_cookies=os.getenv("YT_COOKIES", "").strip(),
+            yt_proxy=_proxy("YT_PROXY"),
+            yt_breaker_failures=_int("YT_BREAKER_FAILURES", 3, minimum=1, maximum=20),
+            yt_breaker_cooldown=_int("YT_BREAKER_COOLDOWN", 600, minimum=30, maximum=3600),
             extract_workers=_int("EXTRACT_WORKERS", 2, minimum=1, maximum=4),
             extract_timeout=_int("EXTRACT_TIMEOUT", 40, minimum=10, maximum=120),
             extract_max_pending=_int("EXTRACT_MAX_PENDING", 6, minimum=1, maximum=30),

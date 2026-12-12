@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ from .metadata import MetadataLookup
 from .player import PlayerRegistry, QueueItem, VoiceError
 from .playlists import PlaylistError, load_playlist, take_tracks
 from .resolver import AudioResolver, Kind, ResolveError, ResolvedTrack, classify, is_playlist
+from .youtube_runtime import YoutubeBreaker, install_cookies
 
 if TYPE_CHECKING:
     from .app import SesameBot
@@ -68,6 +70,9 @@ class Music(commands.Cog):
             client_secret=s.spotify_client_secret,
             min_score=s.match_min_score,
         )
+        if os.getenv("YT_PROXY", "").strip() and not s.yt_proxy:
+            log.warning("YT_PROXY ignorado: esquema no permitido o formato inválido")
+        cookiefile = install_cookies(s.yt_cookies)
         self.resolver = AudioResolver(
             s.max_track_seconds,
             s.max_query_chars,
@@ -76,13 +81,24 @@ class Music(commands.Cog):
             official_only=s.official_only,
             official_min_score=s.official_min_score,
             duration_tolerance=s.duration_tolerance,
+            youtube_search_results=s.youtube_search_results,
+            cookiefile=str(cookiefile) if cookiefile else None,
+            proxy=s.yt_proxy or None,
+            breaker=YoutubeBreaker(s.yt_breaker_failures, s.yt_breaker_cooldown),
         )
         # Hilos acotados: nadie puede forzar más trabajo pesado en paralelo que esto.
         self._extract_pool = ThreadPoolExecutor(s.extract_workers, thread_name_prefix="sesame-extract")
         self._tts_pool = ThreadPoolExecutor(s.tts_workers, thread_name_prefix="sesame-tts")
         self._extract_pending = 0
         self._tts_pending = 0
-        self.registry = PlayerRegistry(bot, s, resolve_pending=self._resolve_meta)
+        self.registry = PlayerRegistry(
+            bot,
+            s,
+            resolve_pending=self._resolve_meta,
+            cookiefile=str(cookiefile) if cookiefile else None,
+            refresh_track=self.resolver.refresh,
+            on_block=self._count_youtube_block,
+        )
         # Límites anti-spam
         self.play_user = RateLimiter(s.play_user_rate, s.play_user_window)
         self.play_guild = RateLimiter(s.play_guild_rate, s.play_guild_window)
@@ -116,6 +132,10 @@ class Music(commands.Cog):
     async def _resolve_meta(self, meta: TrackMeta) -> ResolvedTrack:
         return await self._in_extract_pool(self.resolver.resolve_meta, meta)
 
+    def _count_youtube_block(self, text: str) -> None:
+        """Un 403 o bot-check al reproducir cuenta para el circuito, igual que al buscar."""
+        self.resolver.breaker.failure(RuntimeError(text))
+
     def _player_if_connected(self, ctx: commands.Context):
         if ctx.guild is None or ctx.guild.voice_client is None:
             return None
@@ -124,7 +144,7 @@ class Music(commands.Cog):
     # ---------- Música ----------
     @commands.hybrid_command(name="play", description="Reproduce una canción o playlist (nombre o enlace)")
     @app_commands.describe(
-        query="Nombre de la canción o enlace de SoundCloud, YouTube, Spotify, Apple Music o Bandcamp"
+        query="Nombre de la canción o enlace de YouTube, Spotify, Apple Music o Bandcamp"
     )
     @commands.guild_only()
     async def play(self, ctx: commands.Context, *, query: str) -> None:
@@ -168,7 +188,7 @@ class Music(commands.Cog):
             return
         player = self.registry.get(ctx.guild)
         player.announce_channel_id = ctx.channel.id
-        if not player.enqueue(QueueItem.music(track, self.settings)):
+        if not player.enqueue(player.music_item(track)):
             await ctx.send(f"La cola está llena ({self.settings.max_queue} canciones).")
             return
         minutes, seconds = divmod(track.duration, 60)
@@ -190,7 +210,7 @@ class Music(commands.Cog):
             return
         try:
             async with ctx.typing():
-                playlist = await self._in_extract_pool(load_playlist, kind, url)
+                playlist = await self._in_extract_pool(self._load_playlist, kind, url)
         except PlaylistError as exc:
             await ctx.send(exc.user_message)
             return
@@ -225,6 +245,15 @@ class Music(commands.Cog):
             await ctx.send("No pude agregar canciones: la cola está llena o la playlist vino vacía.")
             return
         await ctx.send(f"Agregué {added} de {total} canciones de **{_escape(playlist.name)}**.")
+
+    def _load_playlist(self, kind: Kind, url: str):
+        return load_playlist(
+            kind,
+            url,
+            metadata=self.metadata,
+            extract=self.resolver.extract_playlist,
+            max_tracks=self.settings.max_playlist_tracks,
+        )
 
     @commands.hybrid_command(name="skip", aliases=["next", "siguiente"], description="Salta a la siguiente canción")
     @commands.guild_only()
@@ -403,7 +432,7 @@ class Music(commands.Cog):
         embed.add_field(
             name="Música",
             value=(
-                f"`{p}play <canción, enlace o playlist>` — SoundCloud, YouTube, Spotify, Apple Music o Bandcamp\n"
+                f"`{p}play <canción, enlace o playlist>` — YouTube, Spotify, Apple Music o Bandcamp\n"
                 f"`{p}skip` / `{p}next` — siguiente de la cola\n"
                 f"`{p}stop` — para todo y vacía la cola\n"
                 f"`{p}queue` · `{p}nowplaying` · `{p}volume <0-100>`\n"

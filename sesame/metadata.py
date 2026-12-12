@@ -1,7 +1,10 @@
-"""Metadatos canónicos {título, artista, duración} antes de buscar audio.
+"""Metadatos canónicos {título, artista, duración, ISRC} antes de buscar audio.
 
 Orden: Spotify Web API (si hay credenciales) → iTunes → Deezer.
-Spotify: solo GET /search (type=track) y GET /tracks/{id}, más el token de client credentials.
+Spotify (Development Mode, febrero 2026): GET /search con limit máximo 10,
+GET /tracks/{id} y, solo si la playlist es del usuario autenticado,
+GET /playlists/{id}/items. Client credentials no es un usuario: si /items
+responde 401/403, el caller usa el embed público. No se llama a /playlists/{id}/tracks.
 """
 
 from __future__ import annotations
@@ -9,12 +12,13 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from .matching import TrackMeta, query_coverage, score
 from .net import DEFAULT_LIMIT, DEFAULT_TIMEOUT, NetError, fetch as default_fetch
@@ -26,7 +30,10 @@ MIN_QUERY_COVERAGE = 0.75  # el resultado debe contener ~todas las palabras pedi
 CACHE_MAX = 500
 SPOTIFY_SEARCH = "https://api.spotify.com/v1/search"
 SPOTIFY_TRACK = "https://api.spotify.com/v1/tracks/{id}"
+SPOTIFY_PLAYLIST = "https://api.spotify.com/v1/playlists/{id}"
+SPOTIFY_PLAYLIST_ITEMS = "https://api.spotify.com/v1/playlists/{id}/items"
 SPOTIFY_TOKEN = "https://accounts.spotify.com/api/token"
+_ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
 ITUNES_SEARCH = "https://itunes.apple.com/search"
 DEEZER_SEARCH = "https://api.deezer.com/search"
 
@@ -72,6 +79,11 @@ class TtlCache:
 
     def __len__(self) -> int:
         return len(self._data)
+
+
+def _isrc(value: object) -> str:
+    text = str(value or "").strip().upper()
+    return text if _ISRC.fullmatch(text) else ""
 
 
 def _as_seconds(value: Any, *, millis: bool = False) -> int | None:
@@ -160,6 +172,74 @@ class MetadataLookup:
             self._cache.set(f"id:{track_id}", meta)
         return meta
 
+    def playlist_items(self, playlist_id: str, *, max_tracks: int) -> tuple[str, list[TrackMeta], int] | None:
+        """(nombre, pistas, total) si la API entrega el contenido. None si hay que usar el embed.
+
+        Development Mode solo devuelve ítems de playlists del usuario autenticado.
+        Con client credentials Spotify responde 401: no es un fallo de la app, es el embed.
+        """
+        playlist_id = playlist_id.strip()
+        if not playlist_id or not self.spotify_enabled:
+            return None
+        cap = max(1, min(int(max_tracks), 500))
+        tracks: list[TrackMeta] = []
+        name = "playlist"
+        total = 0
+        url: str | None = f"{SPOTIFY_PLAYLIST_ITEMS.format(id=quote(playlist_id, safe=''))}?limit=50&offset=0"
+        pages = 0
+        try:
+            info = self._spotify_json(f"{SPOTIFY_PLAYLIST.format(id=quote(playlist_id, safe=''))}?fields=name")
+            name = str(info.get("name") or "playlist").strip()[:120] or "playlist"
+        except NetError as exc:
+            if exc.status in {401, 403, 404}:
+                log.info("Playlist de Spotify no accesible por API (HTTP %s); uso el embed", exc.status)
+                return None
+            if exc.status == 429:
+                self._handle_spotify_status(exc)
+                return None
+            log.info("Spotify playlist falló: HTTP %s", exc.status)
+            return None
+        except Exception as exc:
+            log.info("Spotify playlist falló: %s", str(exc)[:120])
+            return None
+        while url and len(tracks) < cap and pages < 10:
+            pages += 1
+            host = (urlsplit(url).hostname or "").lower()
+            if host != "api.spotify.com":
+                break
+            try:
+                data = self._spotify_json(url)
+            except NetError as exc:
+                if exc.status in {401, 403, 404}:
+                    log.info("Ítems de playlist no accesibles por API (HTTP %s); uso el embed", exc.status)
+                    return None
+                if exc.status == 429:
+                    self._handle_spotify_status(exc)
+                return None
+            except Exception as exc:
+                log.info("Spotify playlist items falló: %s", str(exc)[:120])
+                return None
+            try:
+                total = int(data.get("total") or total)
+            except (TypeError, ValueError):
+                total = len(tracks)
+            for row in data.get("items") or []:
+                if len(tracks) >= cap:
+                    break
+                item = row.get("item") if isinstance(row, dict) else None
+                if item is None and isinstance(row, dict):
+                    item = row.get("track")
+                if not isinstance(item, dict) or item.get("type") not in (None, "track"):
+                    continue
+                meta = self._from_spotify_track(item)
+                if meta is not None:
+                    tracks.append(meta)
+            nxt = data.get("next")
+            url = nxt if isinstance(nxt, str) and nxt.startswith("https://api.spotify.com/") else None
+        if not tracks and total > 0:
+            return None
+        return name, tracks, total or len(tracks)
+
     def _pick(self, wanted: TrackMeta, options: list[TrackMeta]) -> TrackMeta | None:
         """Mejor opción que cubra lo que escribió el usuario; si ninguna lo cubre, None (se usa su texto)."""
         if not options:
@@ -239,7 +319,15 @@ class MetadataLookup:
         duration = _as_seconds(data.get("duration_ms"), millis=True)
         if not title:
             return None
-        return TrackMeta(title=title, artist=artist, duration=duration, query=query, source="spotify")
+        return TrackMeta(
+            title=title,
+            artist=artist,
+            duration=duration,
+            query=query,
+            source="spotify",
+            isrc=_isrc((data.get("external_ids") or {}).get("isrc")),
+        )
+
 
     def _spotify_json(self, url: str) -> dict:
         token = self._spotify_token()
