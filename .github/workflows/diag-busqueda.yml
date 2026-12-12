@@ -24,4 +24,9 @@ jobs:
         run: |
           docker run --rm -e YT_COOKIES -e PYTHONPATH=/app \
             -v "$PWD/app/scripts:/app/scripts:ro" -v "$PWD/diag/diagscripts:/diag:ro" \
-            sesame-bot:probe python /diag/probe_cookies.py
+            sesame-bot:probe echo skip
+      - name: Reproducción con FFmpeg
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+        run: |
+          docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" sesame-bot:probe python /diag/probe_ffmpeg.py
