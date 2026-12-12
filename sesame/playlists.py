@@ -378,6 +378,8 @@ def load_playlist(
         raise PlaylistError("Ese tipo de playlist no está soportado.")
     except PlaylistError:
         raise
+    except ResolveError as exc:
+        raise PlaylistError(exc.user_message) from None
     except NetError:
         raise PlaylistError("No pude abrir esa playlist. Prueba más tarde o con otro enlace.") from None
     except Exception:
