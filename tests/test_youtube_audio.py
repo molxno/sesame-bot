@@ -154,6 +154,57 @@ def test_open_breaker_does_not_call_youtube():
         resolver.resolve_meta(META)
 
 
+def test_one_request_counts_once_and_logs_reason(monkeypatch, caplog):
+    """Varios candidatos bloqueados en un mismo !play cuentan UNA vez y el log dice por qué."""
+    calls = []
+
+    def fake_extract(target, *, flat=False, playlist_end=None):
+        calls.append(target)
+        if target.startswith("ytsearch"):
+            return {"entries": [
+                {"id": f"vid{n:08d}", "title": "BbY WOW", "uploader": "KAROL G - Topic", "duration": 226}
+                for n in range(4)
+            ]}
+        raise RuntimeError("ERROR: [youtube] x: Sign in to confirm you're not a bot. See https://example.com/faq")
+
+    resolver = AudioResolver(900, 200, official_only=True, breaker=YoutubeBreaker(failures=3, cooldown=600))
+    monkeypatch.setattr(resolver, "_extract", fake_extract)
+    with caplog.at_level(logging.WARNING, logger="sesame.resolver"):
+        with pytest.raises(ResolveError, match="limitando"):
+            resolver.resolve_meta(META)
+    assert resolver.breaker._consecutive == 1
+    assert resolver.breaker.blocked_message() is None
+    assert sum(1 for c in calls if not c.startswith("ytsearch")) == 1  # no sigue probando candidatos
+    assert "not a bot" in caplog.text and "https://" not in caplog.text
+
+
+def test_three_blocked_requests_open_the_breaker(monkeypatch):
+    def blocked(target, *, flat=False, playlist_end=None):
+        raise RuntimeError("HTTP Error 403: Forbidden")
+
+    resolver = AudioResolver(900, 200, official_only=True, breaker=YoutubeBreaker(failures=3, cooldown=600))
+    monkeypatch.setattr(resolver, "_extract", blocked)
+    for _ in range(3):
+        with pytest.raises(ResolveError, match="limitando"):
+            resolver.resolve("https://www.youtube.com/watch?v=kJQP7kiw5Fk")
+    assert resolver.breaker.blocked_message()
+
+
+def test_expired_cookies_warning_is_logged_once(caplog):
+    from sesame import resolver as resolver_module
+    from sesame.resolver import _YdlLogger
+
+    resolver_module._warned.discard("cookies")
+    ydl_log = _YdlLogger({})
+    message = "The provided YouTube account cookies are no longer valid. See https://example.com"
+    with caplog.at_level(logging.WARNING, logger="sesame.resolver"):
+        ydl_log.warning(message)
+        ydl_log.warning(message)
+        ydl_log.warning("otro aviso sin importancia")
+    assert caplog.text.count("no longer valid") == 1
+    assert "https://" not in caplog.text
+
+
 def _netscape(extra: str = "") -> str:
     return (
         "# Netscape HTTP Cookie File\n"
