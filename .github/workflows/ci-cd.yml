@@ -123,8 +123,16 @@ jobs:
       - name: Desplegar ${{ needs.publish.outputs.version }}
         env:
           VERSION: ${{ needs.publish.outputs.version }}
+          # Cookies de YouTube (cuenta desechable): el secreto de GitHub es la fuente; aquí se copia a Azure.
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
           az extension add --name containerapp --upgrade --yes --only-show-errors
+          extra=()
+          if [ -n "$YT_COOKIES" ]; then
+            az containerapp secret set --resource-group sesame --name sesame \
+              --secrets "yt-cookies=$YT_COOKIES" --only-show-errors -o none
+            extra=(--set-env-vars "YT_COOKIES=secretref:yt-cookies")
+          fi
           az containerapp update --resource-group sesame --name sesame \
-            --image "ghcr.io/molxno/sesame-bot:$VERSION" \
+            --image "ghcr.io/molxno/sesame-bot:$VERSION" "${extra[@]}" \
             --query "{revision:properties.latestRevisionName, imagen:properties.template.containers[0].image, estado:properties.provisioningState}" -o table
