@@ -22,8 +22,9 @@ from sesame.resolver import (
         ("https://www.youtube.com/watch?v=yPpJVFenDvw", Kind.YOUTUBE),
         ("https://youtu.be/yPpJVFenDvw", Kind.YOUTUBE),
         ("<https://music.youtube.com/watch?v=abc>", Kind.YOUTUBE),
-        ("https://soundcloud.com/artist/track", Kind.SOUNDCLOUD),
-        ("https://on.soundcloud.com/abc123", Kind.SOUNDCLOUD),
+        ("https://www.youtube.com/playlist?list=PLabcdefghijklmnopqrstuv", Kind.YOUTUBE_PLAYLIST),
+        ("https://music.youtube.com/playlist?list=PLabcdefghijklmnopqrstuv", Kind.YOUTUBE_PLAYLIST),
+        ("https://www.youtube.com/watch?v=yPpJVFenDvw&list=PLabcdefghijklmnopqrstuv", Kind.YOUTUBE_PLAYLIST),
         ("https://artist.bandcamp.com/track/song", Kind.BANDCAMP),
         ("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=xyz", Kind.SPOTIFY),
         ("https://open.spotify.com/intl-es/track/4cOdK2wGLETKBW3PvgPWqT", Kind.SPOTIFY),
@@ -47,10 +48,10 @@ def test_spotify_query_is_normalized():
         "http://169.254.169.254/metadata/instance",       # metadatos de Azure (SSRF)
         "http://localhost:42356/msi/token",                # identidad administrada
         "http://127.0.0.1/",
-        "https://soundcloud.com.evil.example/track",       # dominio parecido
-        "https://evil.example/?u=https://soundcloud.com",
-        "https://user:pass@soundcloud.com/x",              # credenciales embebidas
-        "https://soundcloud.com:8443/x",                   # puerto raro
+        "https://youtube.com.evil.example/watch",             # dominio parecido
+        "https://evil.example/?u=https://www.youtube.com",
+        "https://user:pass@youtube.com/watch?v=yPpJVFenDvw",  # credenciales embebidas
+        "https://www.youtube.com:8443/watch?v=yPpJVFenDvw",   # puerto raro
         "file:///etc/passwd",
         "ftp://example.com/a.mp3",
         "spotify:track:4cOdK2wGLETKBW3PvgPWqT",
@@ -65,16 +66,35 @@ def test_classify_rejects(query):
         classify(query)
 
 
-def test_plan_text_tries_soundcloud_then_youtube():
+def test_unsupported_source_message():
+    for url in (
+        "https://soundcloud.com/artist/track",
+        "https://on.soundcloud.com/abc123",
+        "https://m.soundcloud.com/artist/track",
+    ):
+        with pytest.raises(ResolveError, match="no está soportada"):
+            classify(url)
+
+
+def test_youtube_mix_is_rejected_or_reduced_to_the_video():
+    with pytest.raises(ResolveError, match="mix automático"):
+        classify("https://www.youtube.com/playlist?list=RDyPpJVFenDvw")
+    with pytest.raises(ResolveError, match="mix automático"):
+        classify("https://music.youtube.com/playlist?list=ULabcdefghijklmnopqrstuv")
+    kind, url = classify("https://www.youtube.com/watch?v=yPpJVFenDvw&list=RDyPpJVFenDvw")
+    assert kind is Kind.YOUTUBE and url == "https://www.youtube.com/watch?v=yPpJVFenDvw"
+
+
+def test_plan_text_searches_youtube_only():
     attempts = plan(Kind.TEXT, "song", None)
-    assert [a.source for a in attempts] == ["SoundCloud", "YouTube"]
+    assert [a.source for a in attempts] == ["YouTube"]
     assert attempts[0].search and attempts[0].target == "song"
 
 
-def test_plan_youtube_link_searches_title_first():
+def test_plan_youtube_link_is_direct():
     attempts = plan(Kind.YOUTUBE, "https://youtu.be/x", "Artista Canción")
-    assert [a.source for a in attempts] == ["SoundCloud", "YouTube"]
-    assert not attempts[1].search
+    assert [a.source for a in attempts] == ["YouTube"]
+    assert not attempts[0].search
 
 
 def test_plan_spotify_without_title_is_empty():
@@ -88,8 +108,8 @@ def _info(**overrides):
 
 
 def test_validate_ok_and_title_cleaned():
-    track = validate_info(_info(title="Song\n@everyone\x00"), "SoundCloud", 900)
-    assert track.duration == 200 and track.source == "SoundCloud"
+    track = validate_info(_info(title="Song\n@everyone\x00"), "YouTube", 900)
+    assert track.duration == 200 and track.source == "YouTube"
     assert "\n" not in track.title and "\x00" not in track.title
 
 
@@ -130,8 +150,8 @@ def test_clean_text_limits():
     assert len(clean_text("x" * 1000, 50)) == 50
 
 
-# --- Búsqueda: casos reales vistos en SoundCloud ---
-REAL_RESULTS = [  # "siempre sere tito rojas": oficial con DRM, adelantos de 30 s y una subida válida
+# --- Búsqueda: ranking (oficial, adelantos y otra canción) ---
+REAL_RESULTS = [  # "siempre sere tito rojas": oficial, adelantos de 30 s y una subida válida
     {"title": "Siempre Seré", "uploader": "Tito Rojas", "duration": 322.5, "url": "u-oficial-drm"},
     {"title": "Siempre Seré", "uploader": "Tito Rojas", "duration": 30.0, "url": "u-preview"},
     {"title": "Siempre Sere - Tito Rojas", "uploader": "Andrés", "duration": 234.4, "url": "u-fan"},

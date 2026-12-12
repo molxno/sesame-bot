@@ -46,10 +46,13 @@ def main(argv: list[str] | None = None) -> int:
         official_min_score=settings.official_min_score,
         duration_tolerance=settings.duration_tolerance,
     )
-    print(f"Umbral MATCH_MIN_SCORE={settings.match_min_score}")
-    print("Candidatos SoundCloud:")
+    print(f"Umbral MATCH_MIN_SCORE={settings.match_min_score} OFFICIAL_ONLY={settings.official_only}")
+    print(f"Consulta YouTube: {meta.search_query()}")
+    if meta.isrc:
+        print(f"ISRC: {meta.isrc}")
+    print("Candidatos YouTube:")
     try:
-        candidates = resolver.soundcloud_candidates(meta)
+        candidates = resolver.youtube_candidates(meta)
     except Exception as exc:
         print(f"  (búsqueda falló: {exc})")
         candidates = []
