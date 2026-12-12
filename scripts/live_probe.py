@@ -7,6 +7,7 @@ Si el entrypoint no arrancó el proveedor (este script no es el comando `bot`), 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 import urllib.request
@@ -137,6 +138,30 @@ def _provider_rss() -> int:
     return total
 
 
+def _spotify_embed_hint(url: str, parsed: int) -> None:
+    """Compara lo que parseó el bot con un total declarado en el HTML del embed, si existe."""
+    playlist_id = url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+    embed = f"https://open.spotify.com/embed/playlist/{playlist_id}"
+    try:
+        request = urllib.request.Request(embed, headers={"User-Agent": "sesame-diag"})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            html = response.read(2_500_000).decode("utf-8", "replace")
+    except Exception as exc:
+        print(f"EMBED {playlist_id}: no leído ({type(exc).__name__})")
+        return
+    declared = [
+        int(number)
+        for number in re.findall(
+            r'"(?:totalCount|trackCount|numberOfTracks|totalTracks)"\s*:\s*(\d+)',
+            html,
+        )
+    ]
+    print(
+        f"EMBED {playlist_id}: html={len(html)} declarado={declared[:8] or 'sin campo'} "
+        f"parseadas={parsed}"
+    )
+
+
 def main() -> int:
     from dotenv import load_dotenv
 
@@ -229,6 +254,8 @@ def main() -> int:
                 f"total={playlist.total} tope={settings.max_playlist_tracks} "
                 f"{time.perf_counter() - started:.1f}s"
             )
+            if label == "spotify":
+                _spotify_embed_hint(url, len(playlist.tracks))
         except Exception as exc:
             print(f"PLAYLIST {label}: ERROR {type(exc).__name__}: {str(exc)[:200]}")
     print(f"RSS final python={_rss()} kB proveedor={_provider_rss()} kB deno={_named_rss('deno')} kB")
