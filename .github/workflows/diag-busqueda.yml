@@ -2,7 +2,6 @@ name: diag-busqueda
 on:
   push:
     branches: [diag-busqueda]
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -17,16 +16,8 @@ jobs:
         with:
           ref: feature/youtube-spotify
           path: app
-      - run: docker build -t sesame-bot:probe app
-      - name: Prueba en vivo con cookies (IP de datacenter)
+      - run: docker build -q -t sesame-bot:probe app
+      - name: Clientes de YouTube
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
-        run: |
-          docker run --rm -e YT_COOKIES -e PYTHONPATH=/app \
-            -v "$PWD/app/scripts:/app/scripts:ro" -v "$PWD/diag/diagscripts:/diag:ro" \
-            sesame-bot:probe echo skip
-      - name: Reproducción con FFmpeg
-        env:
-          YT_COOKIES: ${{ secrets.YT_COOKIES }}
-        run: |
-          docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" sesame-bot:probe python /diag/probe_ffmpeg.py
+        run: docker run --rm -e YT_COOKIES -v "$PWD/diag/diagscripts:/diag:ro" --entrypoint sh sesame-bot:probe /diag/probe_clients.sh
