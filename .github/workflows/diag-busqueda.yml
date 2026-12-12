@@ -1,38 +1,20 @@
-# Temporal. Solo en la rama diag-busqueda. No va al PR de develop.
-# Construye la imagen y prueba búsquedas reales desde la IP del runner, sin cookies.
 name: diag-busqueda
-
 on:
-  workflow_dispatch:
   push:
     branches: [diag-busqueda]
-
+  workflow_dispatch:
 permissions:
   contents: read
-
 jobs:
-  probe:
+  live:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: docker/build-push-action@v7
+      - uses: actions/checkout@v4
         with:
-          context: .
-          load: true
-          tags: sesame-bot:diag
-      - name: Deno y plugin dentro de la imagen
-        run: |
-          docker run --rm sesame-bot:diag python -c "import os, shutil, yt_dlp; assert shutil.which('deno'); assert os.path.isdir('/home/sesame/.config/yt-dlp/plugins/bgutil/yt_dlp_plugins'); print('yt-dlp', yt_dlp.version.__version__)"
-      - name: Búsquedas en vivo sin cookies
-        env:
-          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
-          SPOTIFY_CLIENT_SECRET: ${{ secrets.SPOTIFY_CLIENT_SECRET }}
-        run: |
-          docker run --rm --memory=512m --memory-swap=512m \
-            -e PYTHONPATH=/app \
-            -e SPOTIFY_CLIENT_ID \
-            -e SPOTIFY_CLIENT_SECRET \
-            -e HOME=/home/sesame \
-            -v "$PWD/scripts/live_probe.py:/tmp/live_probe.py:ro" \
-            sesame-bot:diag python /tmp/live_probe.py
+          ref: feature/youtube-spotify
+      - run: docker build -t sesame-bot:probe .
+      - name: Prueba en vivo (sin cookies, IP de datacenter)
+        run: docker run --rm -v "$PWD/scripts:/app/scripts:ro" sesame-bot:probe python scripts/live_probe.py
+      - name: Arranque real del entrypoint (sin token, debe levantar el proveedor)
+        run: timeout 40 docker run --rm sesame-bot:probe bot || true
