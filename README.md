@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.com/oauth2/authorize?client_id=1575009817263874148&permissions=2181656960&scope=bot%20applications.commands"><img src="https://img.shields.io/badge/Invitar%20a%20Sesame-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Invitar a Sesame"></a>
+  <img src="https://img.shields.io/badge/Estado-Archivado%20%C2%B7%20portafolio-555555?style=for-the-badge" alt="Archivado">
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licencia-MIT-C4A35A?style=for-the-badge" alt="MIT"></a>
 </p>
 
@@ -19,19 +19,28 @@
   <img src="assets/sesame-banner.jpg" width="100%" alt="Sesame — música y chat en voz">
 </p>
 
+## Estado: proyecto archivado (diciembre 2026)
+
+Sesame ya no está en línea. Lo apagué porque **YouTube bloquea la reproducción desde IPs de datacenter**. Pasa con o sin PO Token, y con cookies duró solo unas horas. Sin una IP residencial o un pool de IPs (que cuestan), un bot de música de YouTube en la nube no se sostiene gratis. Los bots grandes que siguen vivos pagan esa infraestructura o dejaron YouTube.
+
+El código queda como proyecto de portafolio. Funciona si lo corres en un equipo con IP residencial (ver *Autohospedaje*).
+
+**Qué muestra este repo:**
+- Bot asíncrono en Python con voz cifrada de extremo a extremo (DAVE) y un mezclador de audio que atenúa la música mientras habla el TTS.
+- Búsqueda de la versión oficial: metadatos de Spotify, iTunes y Deezer (título, artistas, duración, ISRC), matching difuso con rapidfuzz y filtros de covers, remixes y mixes.
+- Playlists de Spotify, Apple Music y YouTube con resolución perezosa.
+- Seguridad: lista blanca de dominios (anti-SSRF), rate limits, colas y workers acotados, secretos redactados en logs, contenedor sin root.
+- CI/CD con Git Flow obligatorio (ruleset), tests, GitHub Releases, imágenes versionadas en GHCR y despliegue a Azure Container Apps con OIDC, sin secretos de nube en GitHub.
+- Diagnóstico de producción: pruebas en vivo en runners de datacenter, circuit breaker y registro del motivo de cada bloqueo.
+
 ## Qué es
 
-Sesame es un bot **público y open source**. Cualquier persona puede añadirlo a su servidor. No hace falta instalar nada: pulsa **Invitar a Sesame**, elige el servidor y usa `/play` o `!help`.
+Sesame es un bot open source de Discord para música y voz.
 
 - Reproduce audio: Spotify (si no, iTunes y luego Deezer) da el nombre oficial, los artistas, la duración y el ISRC. El audio sale **solo de YouTube**. Acepta el nombre de la canción y enlaces de YouTube, YouTube Music, Spotify (canciones y playlists), Apple Music (playlists) y Bandcamp (solo el enlace directo).
 - Lee el chat en voz alta (`!tts_on`) y **atenúa** la canción mientras habla.
 - Cola, volumen, skip y auto-salida si el canal se queda vacío.
 - Comandos con `!` y con `/`.
-
-**Invitación (cualquier servidor):**  
-https://discord.com/oauth2/authorize?client_id=1575009817263874148&permissions=2181656960&scope=bot%20applications.commands
-
-Quien invite necesita permiso de **Gestionar servidor**. Intents en el portal: Message Content, y el bot marcado como **Public Bot**.
 
 ## Comandos
 
@@ -53,7 +62,7 @@ Quien invite necesita permiso de **Gestionar servidor**. Intents en el portal: M
 
 ## Autohospedaje
 
-Producción corre en **Azure Container Apps** (Azure for Students: crédito sin tarjeta y con límite de gasto) y se despliega sola desde `main` (ver CI/CD).
+Corría en **Azure Container Apps** (Azure for Students) y se desplegaba solo desde `main`. El job `deploy` del CI/CD solo corre si existe la variable `AZURE_CLIENT_ID` en el repo; sin ella, el pipeline publica la imagen y el release, y no despliega. Para música de YouTube, córrelo en un equipo con **IP residencial**.
 
 Para desarrollar en tu PC hace falta Python 3.13, [FFmpeg](https://ffmpeg.org/) y un token de un **bot de pruebas** (no uses el de producción o responderán dos bots). Copia `.env.example` a `.env`:
 
