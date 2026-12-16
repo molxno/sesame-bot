@@ -2,7 +2,7 @@
 discord.py[voice]>=2.7.1,<2.8
 gTTS>=2.5.4,<3
 # yt-dlp[default] trae yt-dlp-ejs (retos JS de YouTube). Sin tope superior: YouTube cambia seguido.
-yt-dlp[default]>=2025.11.12
+yt-dlp[default]>=2026.12.12
 # El plugin de PO tokens NO es el paquete PyPI bgutil-ytdlp-pot-provider==2.x (servidor Node).
 # El servidor Rust bgutil-pot 0.8.1 exige el plugin 0.8.1 del mismo release. Lo instala el Dockerfile.
 python-dotenv>=1.2.4,<2
